@@ -40,8 +40,9 @@ async def assistant_preview(request: Request, body: AssistantRequest):
         async with asyncio.timeout(15):
             rooms = await state.gateway.list_rooms()
             recent = await state.recent_cleaning.read()
+            level = (await state.gateway.get_status()).map_id
         reply = await state.assistant.preview(
-            body.prompt, rooms=rooms, history=assistant_evidence(recent),
+            body.prompt, rooms=rooms, history=assistant_evidence(recent, level),
             timezone=state.config.timezone,
         )
     except AssistantUnavailable as exc:

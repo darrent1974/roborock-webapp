@@ -49,14 +49,17 @@ _STAGES = {
 }
 
 
-def two_stage_steps(segment_ids: list[int] | None) -> tuple[Step, Step]:
+def two_stage_steps(
+    segment_ids: list[int] | None, map_id: int | None = None
+) -> tuple[Step, Step]:
     """The preset's two Steps over the same Segments: vacuum with Rise, mop with Avoid.
     The one definition, used by the run and by Up next, so a queued Two-Stage Clean can
     never drift from the one the button starts."""
     segments = tuple(segment_ids) if segment_ids else None
+    level = map_id if segments else None
     return (
-        Step(mode=CleaningMode.VACUUM, carpet=CarpetMode.RISE, segment_ids=segments),
-        Step(mode=CleaningMode.MOP, carpet=CarpetMode.AVOID, segment_ids=segments),
+        Step(mode=CleaningMode.VACUUM, carpet=CarpetMode.RISE, segment_ids=segments, map_id=level),
+        Step(mode=CleaningMode.MOP, carpet=CarpetMode.AVOID, segment_ids=segments, map_id=level),
     )
 
 
@@ -72,11 +75,12 @@ async def run_two_stage(
     now: Callable[[], datetime] = utc_now,
     interval: float | None = None,
     segment_ids: list[int] | None = None,
+    map_id: int | None = None,
     log: Callable[[str], None] = print,
     on_stage: Callable[[str], None] = lambda _stage: None,
     cancel: asyncio.Event | None = None,
 ) -> None:
-    steps = two_stage_steps(segment_ids)
+    steps = two_stage_steps(segment_ids, map_id)
     last_stage: str | None = None
 
     def on_progress(index: int, phase: Phase) -> None:

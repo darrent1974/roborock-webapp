@@ -126,6 +126,10 @@ class MapPort(Protocol):
     async def get_map_png(self) -> bytes: ...
     async def get_map_data(self) -> MapData: ...
     async def list_rooms(self) -> list[Room]: ...
+    async def list_maps(self) -> list[RobotMap]: ...
+
+class LevelPort(Protocol):
+    async def select_map(self, map_id: int) -> None: ...
 
 # ports/maintenance.py
 class MaintenancePort(Protocol):
@@ -238,6 +242,7 @@ application/
   sequence_launch.py  # starts a list of Steps as a background run in the RunSlot
   clean_queue.py      # Up next: requests waiting for the robot, started in order
   run_slot.py         # the one-run-at-a-time slot, with progress and cancel
+  switch_level.py     # loads another saved map and confirms it by read-back
   two_stage_clean.py  # the two-Step preset over the runner
   retry.py            # workflow-level retry helper + AutomationError
 ```
@@ -294,7 +299,7 @@ src/roborock_auto/
   ports/
     __init__.py         # re-exports + RobotGateway (union of the robot ports, for wiring)
     robot.py            # RobotStatusPort, CleaningControlPort, CleaningSettingsPort, RoutinePort
-    mapping.py          # MapPort
+    mapping.py          # MapPort, LevelPort
     maintenance.py      # MaintenancePort
     lifecycle.py        # ConnectionPort
     onboarding.py       # OnboardingPort (discover CLI: account devices, raw carpet value)

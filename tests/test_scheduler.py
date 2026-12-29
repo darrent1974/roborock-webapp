@@ -158,6 +158,7 @@ async def test_a_due_occurrence_fires_the_shared_clean_and_is_recorded():
             mode=CleaningMode.VACUUM,
             segment_ids=(16, 17),
             started_at=FIRST,
+            map_id=0,
         )
     ]
 
@@ -517,8 +518,8 @@ async def test_a_scheduled_sequence_runs_every_step_and_is_fired_on_its_first_de
     second_departure = FIRST + timedelta(seconds=45)
     assert h.robot.commands == BATHROOMS_THEN_HOUSE_COMMANDS
     assert await h.cleaning_log.list_runs() == [
-        CleaningRun(CleanSource.SCHEDULER, CleaningMode.VACUUM, (16, 17), first_departure),
-        CleaningRun(CleanSource.SCHEDULER, CleaningMode.VAC_AND_MOP, None, second_departure),
+        CleaningRun(CleanSource.SCHEDULER, CleaningMode.VACUUM, (16, 17), first_departure, map_id=0),
+        CleaningRun(CleanSource.SCHEDULER, CleaningMode.VAC_AND_MOP, None, second_departure, map_id=0),
     ]
     assert await h.occurrences.list_occurrences() == [
         _occ(

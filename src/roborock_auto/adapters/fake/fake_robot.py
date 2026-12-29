@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from roborock_auto.adapters.fake import floor_plan, map_render
 from roborock_auto.adapters.map_text import TextRoom, render_map_text
@@ -25,12 +26,11 @@ from roborock_auto.domain.models import (
     MapData,
     MopMode,
     Point,
+    RobotMap,
     Room,
     Routine,
     WaterMode,
 )
-
-_ROOMS = [Room(r.segment_id, r.name) for r in floor_plan.ROOMS]
 
 
 def _bbox(room: floor_plan.PlanRoom) -> tuple[float, float, float, float]:
@@ -44,6 +44,16 @@ _MAP_ROOMS = [
     Room(r.segment_id, r.name, bbox=_bbox(r), color="#{:02x}{:02x}{:02x}".format(*r.color))
     for r in floor_plan.ROOMS
 ]
+# A second level on the same footprint. Its Segment numbers repeat the first level's with
+# other names, as a real robot's do, which is what makes a wrong level dangerous.
+_UPSTAIRS_NAMES = {
+    16: "Main Bedroom", 17: "Nursery", 18: "Guest Room", 19: "Landing",
+    20: "Dressing Room", 21: "Ensuite", 22: "Linen Room",
+}
+_LEVELS: dict[int, tuple[str, list[Room]]] = {
+    0: ("Ground floor", _MAP_ROOMS),
+    1: ("Upstairs", [replace(r, name=_UPSTAIRS_NAMES[r.segment_id]) for r in _MAP_ROOMS]),
+}
 _ROUTINES = [
     Routine(1001, "Vacuum whole house"),
     Routine(1002, "Mop whole house"),
@@ -75,6 +85,7 @@ class FakeRobot:
         self._water: WaterMode | None = WaterMode.STANDARD
         self._cleaning = CleaningMode.VAC_AND_MOP
         self._battery = 100
+        self._map_id = 0
         # Scripted mode for tests: (elapsed_since_t0, DeviceStatus), evaluated against _t0.
         self._timeline: list[tuple[float, DeviceStatus]] | None = None
         self._t0 = clock()
@@ -118,7 +129,8 @@ class FakeRobot:
         settings = dict(
             fan_power=self._fan.value if self._fan else "off", mop_route=self._mop.value,
             water_mode=self._water.value if self._water else None,
-            cleaning_mode=self._cleaning.value, drying_mop=False
+            cleaning_mode=self._cleaning.value, drying_mop=False,
+            map_id=self._map_id,
         )
         if self._paused_elapsed is not None:
             return DeviceStatus("paused", self._battery, in_cleaning=True, docked=False,
@@ -159,7 +171,7 @@ class FakeRobot:
     async def get_map_data(self) -> MapData:
         robot = Point(*map_render.to_image(self._position()[1]))
         size = map_render.IMAGE_SIZE
-        return MapData(rooms=list(_MAP_ROOMS), robot=robot, image_width=size, image_height=size)
+        return MapData(rooms=list(_LEVELS[self._map_id][1]), robot=robot, image_width=size, image_height=size)
 
     async def get_map_text(self) -> str:
         trail, robot = self._position()
@@ -169,7 +181,7 @@ class FakeRobot:
             x, y = map_render.to_image(p)
             return x / size, y / size
 
-        rooms = [TextRoom(r.name, r.bbox) for r in _MAP_ROOMS if r.bbox]
+        rooms = [TextRoom(r.name, r.bbox) for r in _LEVELS[self._map_id][1] if r.bbox]
         return render_map_text(rooms, norm(robot), [norm(p) for p in floor_plan.densify(trail)])
 
     def _progress(self) -> float:
@@ -201,7 +213,13 @@ class FakeRobot:
             self._ended_at = max(0.0, min(1.0, self._progress()))
 
     async def list_rooms(self) -> list[Room]:
-        return list(_ROOMS)
+        return [Room(r.segment_id, r.name) for r in _LEVELS[self._map_id][1]]
+
+    async def list_maps(self) -> list[RobotMap]:
+        return [
+            RobotMap(map_id, name, tuple(Room(r.segment_id, r.name) for r in rooms))
+            for map_id, (name, rooms) in _LEVELS.items()
+        ]
 
     async def list_routines(self) -> list[Routine]:
         return list(_ROUTINES)
@@ -266,6 +284,11 @@ class FakeRobot:
             self.commands.append(("clean_rooms", tuple(segment_ids), repeat))
         self._begin_route(segment_ids)
         self._job_start = self._clock()
+
+    async def select_map(self, map_id: int) -> None:
+        self.commands.append(("select_map", map_id))
+        self._map_id = map_id
+        self._route, self._ended_at = [floor_plan.DOCK], 1.0  # the old level's trail
 
     async def reset_consumable(self, part: ConsumablePart) -> None:
         self.commands.append(("reset_consumable", part))

@@ -560,9 +560,9 @@ async def test_two_stage_records_one_cleaning_run_per_pass():
     )
     assert await log.list_runs() == [
         CleaningRun(source=CleanSource.CRON, mode=CleaningMode.VACUUM,
-                    segment_ids=(16, 17), started_at=RUN_EPOCH + timedelta(seconds=10)),
+                    segment_ids=(16, 17), started_at=RUN_EPOCH + timedelta(seconds=10), map_id=0),
         CleaningRun(source=CleanSource.CRON, mode=CleaningMode.MOP,
-                    segment_ids=(16, 17), started_at=RUN_EPOCH + timedelta(seconds=45)),
+                    segment_ids=(16, 17), started_at=RUN_EPOCH + timedelta(seconds=45), map_id=0),
     ]
 
 
@@ -589,7 +589,7 @@ async def test_failed_mop_pass_still_records_the_vacuum_pass():
         )
     assert await log.list_runs() == [
         CleaningRun(source=CleanSource.APP, mode=CleaningMode.VACUUM,
-                    segment_ids=None, started_at=RUN_EPOCH + timedelta(seconds=10)),
+                    segment_ids=None, started_at=RUN_EPOCH + timedelta(seconds=10), map_id=0),
     ]
 
 
@@ -638,7 +638,7 @@ def _phases(index: int) -> list[tuple[int, Phase]]:
 def _run_of(step: Step, *, departed_at: float, source=CleanSource.APP) -> CleaningRun:
     return CleaningRun(
         source=source, mode=step.mode, segment_ids=step.segment_ids,
-        started_at=RUN_EPOCH + timedelta(seconds=departed_at),
+        started_at=RUN_EPOCH + timedelta(seconds=departed_at), map_id=0,
     )
 
 

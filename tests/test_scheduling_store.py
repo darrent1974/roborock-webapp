@@ -1083,7 +1083,6 @@ def test_migration_7_adds_an_empty_setup_settings_table(tmp_path):
     conn = sqlite3.connect(path, autocommit=False)
     apply_migrations(conn, MIGRATIONS[:6])
     conn.commit()
-    conn.close()
-    conn = open_database(path)
+    apply_migrations(conn, MIGRATIONS[:7])
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
     assert conn.execute("SELECT * FROM setup_settings").fetchall() == []

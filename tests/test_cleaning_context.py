@@ -21,6 +21,7 @@ async def test_recent_history_keeps_started_requests_distinct_from_completed_rec
         'last_record': None, 'record_available': True, 'record_stale': False,
         'recent_requests': [{
             'started_at': now.isoformat(), 'mode': 'vacuum', 'segment_ids': [7], 'source': 'app',
+            'map_id': None,
         }],
     }
     assert responses == [expected] * 3

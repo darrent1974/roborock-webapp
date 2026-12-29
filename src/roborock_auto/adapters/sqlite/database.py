@@ -119,6 +119,22 @@ MIGRATIONS: tuple[str, ...] = (
         mop_route TEXT
     );
     """,
+    # Segment numbers repeat across levels, so runs and intervals record their map. -1 in
+    # room_intervals means "not recorded": SQLite treats NULLs in a primary key as distinct.
+    """
+    ALTER TABLE cleaning_runs ADD COLUMN map_id INTEGER;
+    CREATE TABLE room_intervals_v8 (
+        device_id TEXT NOT NULL,
+        map_id INTEGER NOT NULL,
+        segment_id INTEGER NOT NULL,
+        interval_seconds REAL NOT NULL,
+        PRIMARY KEY (device_id, map_id, segment_id)
+    );
+    INSERT INTO room_intervals_v8 (device_id, map_id, segment_id, interval_seconds)
+        SELECT device_id, -1, segment_id, interval_seconds FROM room_intervals;
+    DROP TABLE room_intervals;
+    ALTER TABLE room_intervals_v8 RENAME TO room_intervals;
+    """,
 )
 
 

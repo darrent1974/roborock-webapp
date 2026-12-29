@@ -34,7 +34,7 @@ from roborock_auto.adapters.sqlite import (
 )
 from roborock_auto.adapters.web.assistant_api import router as assistant_router
 from roborock_auto.adapters.web.cleaning_context import RecentCleaning
-from roborock_auto.application.clean_queue import STOPPED_BY_USER, CleanQueue
+from roborock_auto.application.clean_queue import LEVEL_CHANGED, STOPPED_BY_USER, CleanQueue
 from roborock_auto.application.materialise import MATERIALISATION_HORIZON, materialise
 from roborock_auto.application.overdue import clean_overdue, overdue_view
 from roborock_auto.application.run_slot import RunSlot
@@ -42,6 +42,7 @@ from roborock_auto.application.scheduler import Scheduler, readiness_block
 from roborock_auto.application.sequence_launch import SequenceLauncher, step_body
 from roborock_auto.application.sequence_runner import RunCancelled
 from roborock_auto.application.start_clean import SettingsNotConfirmed, start_clean, utc_now
+from roborock_auto.application.switch_level import CannotSwitchLevel, switch_level
 from roborock_auto.application.two_stage_clean import run_two_stage, two_stage_steps
 from roborock_auto.config import Config
 from roborock_auto.domain.capabilities import QREVO_L_PRO
@@ -273,6 +274,49 @@ async def rooms(request: Request):
     return [dataclasses.asdict(r) for r in await _gw(request).list_rooms()]
 
 
+@app.get("/maps")
+async def maps(request: Request):
+    """Every level with its rooms, so a clean saved on another level can be named."""
+    return [dataclasses.asdict(m) for m in await _gw(request).list_maps()]
+
+
+@app.post("/map")
+async def map_select(request: Request, map_id: int = Body(..., embed=True)):
+    async with _control_slot(request):
+        try:
+            await switch_level(_gw(request), map_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except CannotSwitchLevel as exc:
+            raise HTTPException(409, str(exc))
+        finally:
+            # Also after a failed confirmation, when the robot may still have switched.
+            request.app.state.map_cache = {"at": 0.0, "png": b""}
+            # Coming back to a level later must not set off a clean forgotten since.
+            request.app.state.clean_queue.hold(LEVEL_CHANGED)
+    return {"ok": True}
+
+
+def _parse_map_id(value) -> int | None:
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+        raise HTTPException(422, "map_id must be a map number or null")
+    return value
+
+
+async def _level_of(request: Request, segment_ids, map_id: int | None) -> int | None:
+    """The level to save chosen rooms under: the caller's, else the one in use now. The
+    whole house belongs to no level in particular."""
+    if segment_ids is None:
+        return None
+    if map_id is not None:
+        return map_id
+    try:
+        return (await _gw(request).get_status()).map_id
+    except Exception:
+        _LOGGER.warning("could not read the current level", exc_info=True)
+        raise HTTPException(503, "Could not read which level the robot is on. Try again.")
+
+
 @app.get("/routines")
 async def routines(request: Request):
     return [dataclasses.asdict(r) for r in await _gw(request).list_routines()]
@@ -496,6 +540,7 @@ async def clean_segments(
     mode: str = Body(..., embed=True),
     repeat: int = Body(1, embed=True),
     carpet_mode: str | None = Body(None, embed=True),
+    map_id: int | None = Body(None, embed=True),
 ):
     if not segment_ids:
         raise HTTPException(422, "segment_ids must not be empty")
@@ -511,6 +556,7 @@ async def clean_segments(
             segment_ids=segment_ids,
             repeat=repeat,
             carpet_mode=_carpet_selection(carpet_mode),
+            map_id=map_id,
             now=request.app.state.now,
         )
     return {"ok": True}
@@ -520,7 +566,11 @@ _DAY = timedelta(days=1)
 
 
 def _interval_body(interval: RoomInterval) -> dict:
-    return {"segment_id": interval.segment_id, "interval_days": interval.interval / _DAY}
+    return {
+        "segment_id": interval.segment_id,
+        "interval_days": interval.interval / _DAY,
+        "map_id": interval.map_id,
+    }
 
 
 @app.get("/intervals")
@@ -533,9 +583,13 @@ async def intervals_set(
     request: Request,
     segment_id: int = Body(..., embed=True),
     interval_days: float = Body(..., embed=True),
+    map_id: int | None = Body(None, embed=True),
 ):
+    level = await _level_of(request, [segment_id], map_id)
     try:
-        interval = RoomInterval(segment_id=segment_id, interval=timedelta(days=interval_days))
+        interval = RoomInterval(
+            segment_id=segment_id, interval=timedelta(days=interval_days), map_id=level
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     await request.app.state.room_intervals.set_interval(interval)
@@ -543,8 +597,9 @@ async def intervals_set(
 
 
 @app.delete("/intervals/{segment_id}")
-async def intervals_remove(request: Request, segment_id: int):
-    if not await request.app.state.room_intervals.remove_interval(segment_id):
+async def intervals_remove(request: Request, segment_id: int, map_id: int | None = None):
+    level = await _level_of(request, [segment_id], map_id)
+    if not await request.app.state.room_intervals.remove_interval(segment_id, level):
         raise HTTPException(404, f"segment {segment_id} has no Room Interval")
     return {"ok": True}
 
@@ -559,6 +614,7 @@ def _overdue_body(entry: SegmentOverdue) -> dict:
         "priority": entry.priority,
         "never_cleaned": entry.never_cleaned,
         "overdue": entry.overdue,
+        "map_id": entry.map_id,
     }
 
 
@@ -640,6 +696,7 @@ async def _parse_action(request: Request, body: dict) -> CleanAction | SequenceA
         return CleanAction(
             mode=_parse(CleaningMode, body.get("mode")),
             segment_ids=None if segment_ids is None else tuple(segment_ids),
+            map_id=await _level_of(request, segment_ids, _parse_map_id(body.get("map_id"))),
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc))
@@ -653,6 +710,7 @@ def _action_body(action: CleanAction | SequenceAction) -> dict:
         "type": "clean",
         "mode": action.mode.value,
         "segment_ids": None if segment_ids is None else list(segment_ids),
+        "map_id": action.map_id,
     }
 
 
@@ -788,7 +846,11 @@ async def scheduler_status(request: Request):
 
 
 @app.post("/clean/two-stage")
-async def clean_two_stage(request: Request, segment_ids: list[int] = Body(None, embed=True)):
+async def clean_two_stage(
+    request: Request,
+    segment_ids: list[int] = Body(None, embed=True),
+    map_id: int | None = Body(None, embed=True),
+):
     slot = request.app.state.run_slot
     if not slot.acquire():
         raise HTTPException(409, "another run is already in progress")
@@ -810,7 +872,7 @@ async def clean_two_stage(request: Request, segment_ids: list[int] = Body(None, 
                 gw, config,
                 cleaning_log=request.app.state.cleaning_log,
                 setup_store=request.app.state.setup_settings, source=CleanSource.APP,
-                segment_ids=segment_ids or None, on_stage=on_stage,
+                segment_ids=segment_ids or None, map_id=map_id, on_stage=on_stage,
                 log=_LOGGER.info, cancel=slot.cancel,
             )
         except RunCancelled:
@@ -846,7 +908,7 @@ def _parse_optional(enum_cls, value):
     return None if value is None else _parse(enum_cls, value)
 
 
-def _parse_step(body) -> Step:
+async def _parse_step(request: Request, body) -> Step:
     if not isinstance(body, dict):
         raise HTTPException(422, "steps must be a list of Steps")
     segment_ids = body.get("segment_ids")
@@ -868,18 +930,20 @@ def _parse_step(body) -> Step:
                 water_mode=_parse_optional(WaterMode, body.get("water_mode")),
                 mop_route=_parse_optional(MopMode, body.get("mop_route")),
             ),
+            map_id=await _level_of(request, segment_ids, _parse_map_id(body.get("map_id"))),
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
 
-def _parse_sequence(sequence_id: int, name, steps) -> Sequence:
+async def _parse_sequence(request: Request, sequence_id: int, name, steps) -> Sequence:
     if not isinstance(name, str):
         raise HTTPException(422, "a Sequence needs a name")
     if not isinstance(steps, list):
         raise HTTPException(422, "steps must be a list of Steps")
     try:
-        return Sequence(id=sequence_id, name=name, steps=tuple(_parse_step(s) for s in steps))
+        parsed = tuple([await _parse_step(request, step) for step in steps])
+        return Sequence(id=sequence_id, name=name, steps=parsed)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
@@ -928,7 +992,7 @@ async def sequences_create(
     steps: object = Body(..., embed=True),
 ):
     # Validated through the entity before an id exists; the store assigns the real one.
-    draft = _parse_sequence(0, name, steps)
+    draft = await _parse_sequence(request, 0, name, steps)
     sequence = await request.app.state.sequences.create_sequence(draft.name, draft.steps)
     return _sequence_body(sequence)
 
@@ -945,7 +1009,7 @@ async def sequences_replace(
     name: object = Body(..., embed=True),
     steps: object = Body(..., embed=True),
 ):
-    sequence = _parse_sequence(sequence_id, name, steps)
+    sequence = await _parse_sequence(request, sequence_id, name, steps)
     if not await request.app.state.sequences.replace_sequence(sequence):
         raise HTTPException(404, f"no Sequence {sequence_id}")
     return _sequence_body(sequence)
@@ -977,7 +1041,10 @@ async def sequences_run(request: Request, sequence_id: int):
         raise HTTPException(409, "another run is already in progress")
     # Held across the readiness check and the launch, so nothing can start in between.
     try:
-        reason = readiness_block(await _gw(request).get_status(), run_in_flight=False)
+        reason = readiness_block(
+            await _gw(request).get_status(), run_in_flight=False,
+            map_ids=[step.map_id for step in sequence.steps],
+        )
     except BaseException:
         slot.release()
         raise
@@ -1021,6 +1088,7 @@ async def queue_add(
     sequence_id: object = Body(None, embed=True),
     preset: object = Body(None, embed=True),
     segment_ids: object = Body(None, embed=True),
+    map_id: int | None = Body(None, embed=True),
 ):
     """Add a Clean to Up next: `steps` under a `label`, the Two-Stage `preset` over
     `segment_ids`, or a saved Sequence's Steps by `sequence_id`. Steps are copied, so
@@ -1034,7 +1102,8 @@ async def queue_add(
             not isinstance(segment_ids, list) or not all(isinstance(s, int) for s in segment_ids)
         ):
             raise HTTPException(422, "segment_ids must be a list of Segment numbers or null")
-        parsed, origin = two_stage_steps(segment_ids), None
+        level = await _level_of(request, segment_ids, map_id)
+        parsed, origin = two_stage_steps(segment_ids, level), None
     elif sequence_id is not None:
         if not isinstance(sequence_id, int) or isinstance(sequence_id, bool):
             raise HTTPException(422, "sequence_id must be a Sequence number")
@@ -1045,7 +1114,7 @@ async def queue_add(
             raise HTTPException(422, "a queued Clean needs a label")
         if not isinstance(steps, list):
             raise HTTPException(422, "steps must be a list of Steps")
-        parsed, origin = tuple(_parse_step(step) for step in steps), None
+        parsed, origin = tuple([await _parse_step(request, step) for step in steps]), None
     try:
         entry = request.app.state.clean_queue.add(label, parsed, sequence_id=origin)
     except ValueError as exc:

@@ -58,7 +58,7 @@ def test_status_shape(client):
         "state_name", "battery", "in_cleaning", "docked", "error",
         "fan_power", "mop_route", "water_mode", "clean_area_m2", "clean_time_s", "dock_error",
         "cleaning_mode", "drying_mop", "setup",
-        "cleaning", "map_ok",
+        "cleaning", "map_ok", "map_id",
     }
     assert body["map_ok"] is True
 
@@ -165,6 +165,7 @@ def test_start_records_a_cleaning_run(client):
             mode=CleaningMode.VACUUM,
             segment_ids=None,  # whole house
             started_at=runs[0].started_at,
+            map_id=0,
         ),
     ]
     assert runs[0].started_at.tzinfo == UTC
@@ -188,6 +189,7 @@ def test_clean_segments_records_a_cleaning_run(client):
             mode=CleaningMode.MOP,
             segment_ids=(16, 17),
             started_at=runs[0].started_at,
+            map_id=0,
         ),
     ]
     assert runs[0].started_at.tzinfo == UTC
@@ -445,6 +447,7 @@ def _overdue(segment_id, *, days, cleaned_at=None, priority=None):
         "priority": priority,
         "never_cleaned": cleaned_at is None,
         "overdue": priority is None or priority >= 1.0,
+        "map_id": 0,
     }
 
 
@@ -456,17 +459,17 @@ def test_intervals_set_list_and_remove(client):
         "ok": True
     }
     assert client.get("/intervals").json() == [
-        {"segment_id": 16, "interval_days": 0.5},
-        {"segment_id": 17, "interval_days": 2.0},
+        {"segment_id": 16, "interval_days": 0.5, "map_id": 0},
+        {"segment_id": 17, "interval_days": 2.0, "map_id": 0},
     ]
     assert client.delete("/intervals/16").json() == {"ok": True}
-    assert client.get("/intervals").json() == [{"segment_id": 17, "interval_days": 2.0}]
+    assert client.get("/intervals").json() == [{"segment_id": 17, "interval_days": 2.0, "map_id": 0}]
 
 
 def test_setting_an_interval_again_replaces_it(client):
     client.post("/intervals", json={"segment_id": 16, "interval_days": 7})
     client.post("/intervals", json={"segment_id": 16, "interval_days": 3})
-    assert client.get("/intervals").json() == [{"segment_id": 16, "interval_days": 3.0}]
+    assert client.get("/intervals").json() == [{"segment_id": 16, "interval_days": 3.0, "map_id": 0}]
 
 
 @pytest.mark.parametrize("interval_days", [0, -1, -0.5])
@@ -524,8 +527,8 @@ def test_overdue_clean_cleans_every_overdue_segment_and_records_the_run(client, 
         ("clean_rooms", (17, 18)),
     ]
     assert _runs(client) == [
-        CleaningRun(CleanSource.APP, CleaningMode.VACUUM, (16,), now),
-        CleaningRun(CleanSource.APP, CleaningMode.MOP, (17, 18), now + timedelta(days=1)),
+        CleaningRun(CleanSource.APP, CleaningMode.VACUUM, (16,), now, map_id=0),
+        CleaningRun(CleanSource.APP, CleaningMode.MOP, (17, 18), now + timedelta(days=1), map_id=0),
     ]
 
 
@@ -591,6 +594,7 @@ def _rule_doc(
             "type": "clean",
             "mode": mode,
             "segment_ids": None if segment_ids is None else list(segment_ids),
+            "map_id": None if segment_ids is None else 0,
         },
         "next_fires_at": next_fires_at,
     }
@@ -908,6 +912,7 @@ def test_a_due_rule_fires_through_the_scheduler_with_no_user_action(client, cloc
             mode=CleaningMode.VACUUM,
             segment_ids=(16, 17),
             started_at=datetime.fromisoformat(_WEEKDAY_INSTANTS[0]),
+            map_id=0,
         )
     ]
 
@@ -941,6 +946,7 @@ def test_scheduling_end_to_end_interval_to_scheduler_fire_in_fake_mode(client, c
             mode=CleaningMode.VACUUM,
             segment_ids=(16, 17),
             started_at=datetime.fromisoformat(due_at),
+            map_id=0,
         )
     ]
     assert client.get("/overdue").json() == [
@@ -1020,8 +1026,13 @@ _TWO_STAGE = {
 
 
 def _step_doc(step: dict) -> dict:
-    """A Step as the API returns it; settings left out of a request are "Same as Setup"."""
-    return {"repeat": 1, "fan_power": None, "water_mode": None, "mop_route": None, **step}
+    """A Step as the API returns it; settings left out of a request are "Same as Setup",
+    and chosen rooms belong to the level in use (the fake starts on 0)."""
+    level = None if step["segment_ids"] is None else 0
+    return {
+        "repeat": 1, "fan_power": None, "water_mode": None, "mop_route": None,
+        "map_id": level, **step,
+    }
 
 
 def _sequence_doc(id, body) -> dict:
@@ -1063,10 +1074,12 @@ def test_step_settings_round_trip_and_null_is_same_as_setup(client):
             {
                 "mode": "vacuum", "carpet": "rise", "segment_ids": None, "repeat": 1,
                 "fan_power": "max", "water_mode": None, "mop_route": None,
+                "map_id": None,
             },
             {
                 "mode": "vac_and_mop", "carpet": "rise", "segment_ids": None, "repeat": 1,
                 "fan_power": None, "water_mode": "mild", "mop_route": "deep",
+                "map_id": None,
             },
         ],
     }
@@ -1382,7 +1395,7 @@ def test_overdue_clean_holds_the_run_slot_across_check_and_start_then_frees_it(c
         "ok": True, "segment_ids": [16]
     }
     assert held == [
-        ("get_status", True), ("get_status", True), ("get_status", True), ("clean_rooms", True),
+        *[("get_status", True)] * 4, ("clean_rooms", True),
     ]
     assert slot.running is False
 

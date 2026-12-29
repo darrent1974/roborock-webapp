@@ -135,6 +135,11 @@ translucent mop coverage from its recorded path, and a badge for its current act
 find the robot, room selection, fan, mop route and water level, passes, consumables, and
 the routines saved in the official app.
 
+**Levels.** With more than one saved map, a **Level** menu above the map switches the robot
+to another one. It is locked while the robot is cleaning, and only changes the map: carry
+the robot to that level first. Saved sequences, schedules and intervals remember the level
+their rooms are on and wait, rather than run, while the robot is on another.
+
 **Rooms and carpet.** Rooms shows carpet behavior beside cleaning mode and passes. Rise
 includes carpets with the mop lifted; Avoid skips them. Ignore and Cross are documented
 Roborock modes but are not offered until their firmware commands are verified for this
@@ -236,6 +241,7 @@ uv sync --extra dev
 uv run pytest                                       # whole suite, no account needed
 uv run ruff check . && uv run ruff format .
 uv run --with playwright python tests/browser/map_interactions.py   # map browser checks
+uv run --with playwright python tests/browser/level_switch.py       # level menu checks
 ```
 
 The browser checks run against mocked requests in an installed Google Chrome. Other

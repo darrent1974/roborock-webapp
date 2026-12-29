@@ -29,6 +29,7 @@ from roborock_auto.ports.robot import RobotStatusPort
 STOPPED_BY_USER = "you sent the robot home"
 LAST_RUN_CANCELLED = "the last clean was cancelled"
 LAST_RUN_FAILED = "the last clean failed"
+LEVEL_CHANGED = "you changed the map level"
 
 
 class CleanQueue:
@@ -190,4 +191,8 @@ class CleanQueue:
             status = await self._gw.get_status()
         except Exception as exc:  # noqa: BLE001 - a transport blip is a reason to wait, not to crash
             return f"no contact with the robot: {exc}"
-        return readiness_block(status, run_in_flight=False)
+        # The list may have been emptied during the read; the drain loop checks that next.
+        head = self.entries[0].steps if self.entries else ()
+        return readiness_block(
+            status, run_in_flight=False, map_ids=[step.map_id for step in head]
+        )

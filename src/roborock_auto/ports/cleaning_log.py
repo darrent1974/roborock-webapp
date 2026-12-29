@@ -18,10 +18,13 @@ from roborock_auto.domain.models import CleaningRun
 class CleaningLogPort(Protocol):
     async def record_run(self, run: CleaningRun) -> None: ...
 
-    async def last_cleaned(self, segment_ids: Iterable[int]) -> dict[int, datetime]:
+    async def last_cleaned(
+        self, segment_ids: Iterable[int], map_id: int | None = None
+    ) -> dict[int, datetime]:
         """Most recent started_at for each requested Segment. A whole-house run names
         no Segments, so it counts towards every requested one; a Segment never cleaned
-        is absent from the result."""
+        is absent from the result. With `map_id`, runs known to be on another level do
+        not count: the same Segment number is a different room there."""
         ...
 
     async def list_runs(self) -> list[CleaningRun]: ...

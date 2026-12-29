@@ -16,7 +16,8 @@ import asyncio
 import io
 import logging
 import pickle
-from dataclasses import fields
+from collections import Counter
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,7 @@ from roborock_auto.domain.models import (
     MapData,
     MopMode,
     Point,
+    RobotMap,
     Room,
     Routine,
     WaterMode,
@@ -107,6 +109,20 @@ def _pickle_cache(data: CacheData) -> bytes:
     return buffer.getvalue()
 
 
+def _saved_rooms(rooms) -> tuple[Room, ...]:
+    """Unnamed rooms share a stock label such as "Bedroom"; a repeated name gets its number,
+    so two different rooms never look the same when choosing what to clean."""
+    uses = Counter(r.iot_name for r in rooms)
+    return tuple(
+        Room(
+            int(r.id),
+            f"Room {r.id}" if not r.iot_name
+            else f"{r.iot_name} {r.id}" if uses[r.iot_name] > 1 else r.iot_name,
+        )
+        for r in rooms if r.id is not None
+    )
+
+
 class RoborockCloudAdapter:
     def __init__(self, config: Config):
         self._config = config
@@ -119,6 +135,7 @@ class RoborockCloudAdapter:
         self._map_ok = True
         self._map_snapshot: MapData | None = None
         self._map_png = b""
+        self._level: int | None = None
         self._map_config: MapParserConfig | None = None
 
     # --- lifecycle --------------------------------------------------------
@@ -238,6 +255,14 @@ class RoborockCloudAdapter:
         async def read() -> DeviceStatus:
             st = self._v1.status
             await st.refresh()
+            level = _opt(st, "current_map")
+            level = level if isinstance(level, int) else None
+            if level is not None and level != self._level:
+                # Switched here or in the Roborock app: the retained picture and geometry
+                # are of another level and must not be served as this one's.
+                self._level = level
+                self._map_snapshot = None
+                self._map_png = b""
             return DeviceStatus(
                 state_name=state_name(st.state),
                 battery=st.battery or 0,
@@ -255,6 +280,7 @@ class RoborockCloudAdapter:
                 cleaning=is_cleaning(st.state),
                 cleaning_mode=_opt(st, "current_cleaning_mode_name"),
                 drying_mop=drying_mop_value(_opt(st, "dry_status")),
+                map_id=level,
             )
 
         return await self._locked_retry(read)
@@ -351,15 +377,47 @@ class RoborockCloudAdapter:
     def map_ok(self) -> bool:
         return self._map_ok
 
+    async def _unmapped_rooms(self, known: set[int]) -> list[Room]:
+        """Rooms on this level that the robot's room mapping leaves out because nobody has
+        named them. They can be cleaned like any other, and its saved maps do list them."""
+        if self._level is None:
+            return []
+        try:
+            maps = await self.list_maps()
+        except Exception:
+            _LOGGER.warning("saved maps unavailable; unnamed rooms not listed", exc_info=True)
+            return []
+        return [
+            room for saved in maps if saved.map_id == self._level
+            for room in saved.rooms if room.segment_id not in known
+        ]
+
     async def list_rooms(self) -> list[Room]:
         async def read() -> list[Room]:
             rooms = self._v1.rooms
             await rooms.refresh()
-            colors = {room.segment_id: room.color for room in self._map_snapshot.rooms} if self._map_snapshot else {}
             return [
-                Room(int(m.segment_id), m.name or f"Room {m.segment_id}",
-                     color=colors.get(int(m.segment_id)))
+                Room(int(m.segment_id), m.name or f"Room {m.segment_id}")
                 for m in (rooms.rooms or [])
+            ]
+
+        found = await self._locked_retry(read)
+        found += await self._unmapped_rooms({room.segment_id for room in found})
+        snapshot = self._map_snapshot
+        colors = {room.segment_id: room.color for room in snapshot.rooms} if snapshot else {}
+        return [replace(room, color=colors.get(room.segment_id)) for room in found]
+
+    async def list_maps(self) -> list[RobotMap]:
+        async def read() -> list[RobotMap]:
+            maps = self._v1.maps
+            await maps.refresh()
+            return [
+                RobotMap(
+                    m.map_flag,
+                    (m.name or "").strip() or f"Map {m.map_flag + 1}",
+                    _saved_rooms(m.rooms or []),
+                )
+                for m in (maps.map_info or [])
             ]
 
         return await self._locked_retry(read)
@@ -446,6 +504,9 @@ class RoborockCloudAdapter:
         params = [{"segments": segment_ids, "repeat": repeat}]
         _LOGGER.info("APP_SEGMENT_CLEAN payload params=%r", params)
         await self._send(RoborockCommand.APP_SEGMENT_CLEAN, params)
+
+    async def select_map(self, map_id: int) -> None:
+        await self._send(RoborockCommand.LOAD_MULTI_MAP, [map_id])
 
     async def set_fan_power(self, power: FanPower) -> None:
         await self._send(RoborockCommand.SET_CUSTOM_MODE, [FAN_LEVELS[power]])

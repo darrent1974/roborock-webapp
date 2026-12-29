@@ -44,6 +44,7 @@ def _encode_steps(steps: tuple[Step, ...]) -> str:
                 "fan_power": _value(step.settings.fan_power),
                 "water_mode": _value(step.settings.water_mode),
                 "mop_route": _value(step.settings.mop_route),
+                "map_id": step.map_id,
             }
             for step in steps
         ]
@@ -64,6 +65,7 @@ def _parse_steps(steps_json: str) -> tuple[Step, ...]:
                 water_mode=_enum(WaterMode, payload.get("water_mode")),
                 mop_route=_enum(MopMode, payload.get("mop_route")),
             ),
+            map_id=payload.get("map_id"),
         )
         for payload in json.loads(steps_json)
     )
