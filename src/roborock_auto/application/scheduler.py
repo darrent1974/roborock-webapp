@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, tzinfo
 from typing import Protocol
 
@@ -25,6 +25,7 @@ from roborock_auto.application.sequence_launch import SequenceLauncher
 from roborock_auto.application.sequence_runner import RunCancelled
 from roborock_auto.application.start_clean import CleanPorts, start_clean, utc_now
 from roborock_auto.domain.models import (
+    Action,
     CleanAction,
     CleanSource,
     DeviceStatus,
@@ -35,6 +36,7 @@ from roborock_auto.domain.policies import (
     OCCURRENCE_MAX_ATTEMPTS,
     claimable_occurrences,
     occurrence_expired,
+    on_level,
     ready_to_start,
 )
 from roborock_auto.ports.cleaning_log import CleaningLogPort
@@ -53,15 +55,21 @@ class SchedulerPorts(CleanPorts, Protocol):
     """Everything the scheduler needs from the robot — and nothing more."""
 
 
-def readiness_block(status: DeviceStatus, *, run_in_flight: bool) -> str | None:
+WRONG_LEVEL = "its rooms are on a different level"
+
+
+def readiness_block(
+    status: DeviceStatus, *, run_in_flight: bool, map_ids: Iterable[int | None] = ()
+) -> str | None:
     """The readiness gate: the reason firing must wait, or None to proceed. The verdict
     is the ready_to_start policy unchanged; the branches only name which leg failed,
     plus the one condition status cannot see — a run holding the RunSlot in this
-    process, which sits docked and idle between its Steps."""
+    process, which sits docked and idle between its Steps. `map_ids` are the levels the
+    clean's rooms are on: a wrong level is something to wait out, not a failure."""
     if run_in_flight:
         return "another run is in flight"
     if ready_to_start(status):
-        return None
+        return None if all(on_level(status, m) for m in map_ids) else WRONG_LEVEL
     if status.error is not None:
         return f"the robot reports an error: {status.error}"
     if status.in_cleaning:
@@ -86,6 +94,7 @@ async def fire(
         source=CleanSource.SCHEDULER,
         mode=action.mode,
         segment_ids=None if action.segment_ids is None else list(action.segment_ids),
+        map_id=action.map_id,
         now=now,
     )
 
@@ -225,15 +234,16 @@ class Scheduler:
             held = self._run_slot.acquire()
             launched = False
             try:
+                action = actions[occurrence.rule_id]
                 reason = readiness_block(
-                    await self._robot.get_status(), run_in_flight=not held
+                    await self._robot.get_status(), run_in_flight=not held,
+                    map_ids=await self._levels(action),
                 )
                 if reason is not None:
                     await self._recorder.blocked(occurrence, reason)
                     continue
                 if not await self._occurrences.claim(occurrence.id):
                     continue
-                action = actions[occurrence.rule_id]
                 try:
                     if isinstance(action, SequenceAction):
                         await self._launch(occurrence, action)
@@ -255,6 +265,13 @@ class Scheduler:
                 # A launched run owns the slot now and releases it when it ends.
                 if held and not launched:
                     self._run_slot.release()
+
+    async def _levels(self, action: Action) -> list[int | None]:
+        if not isinstance(action, SequenceAction):
+            return [action.map_id]
+        # A missing Sequence is reported by _launch, as a failed attempt.
+        sequence = await self._sequences.get_sequence(action.sequence_id)
+        return [] if sequence is None else [step.map_id for step in sequence.steps]
 
     async def _launch(self, occurrence: Occurrence, action: SequenceAction) -> None:
         """Start the Sequence in the background and return without waiting on it. The

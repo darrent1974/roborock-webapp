@@ -20,9 +20,10 @@ from typing import Any, Protocol
 
 from roborock_auto.application.retry import AutomationError, DepartRejected, Sleep, with_retry
 from roborock_auto.application.start_clean import (
+    check_level,
     settings_commands,
     utc_now,
-    verify_cleaning_mode,
+    verify_before_departure,
 )
 from roborock_auto.config import Config
 from roborock_auto.domain.models import (
@@ -228,6 +229,10 @@ async def run_sequence(
             f"robot not docked/idle at start (state={start.state_name}); aborting"
         )
 
+    # Every Step up front, while the robot is untouched and an abort need not recover it.
+    for step in steps:
+        check_level(start, step.map_id)
+
     # Read once, before any Step's mode switch: a vacuum Step leaves water off, which a
     # later mopping Step would otherwise take for the Setup value.
     setup = resolve_setup(await setup_store.get_setup_settings(), setup_settings(start))
@@ -255,7 +260,7 @@ async def run_sequence(
                     raise
                 except Exception as exc:  # noqa: BLE001 - a missing setting must not cost the clean
                     log(f"{label}: could not set {what}, cleaning with the mode's default: {exc}")
-            await verify_cleaning_mode(gw, step.mode)
+            confirmed = await verify_before_departure(gw, step.mode, step.map_id)
             on_progress(index, Phase.DEPARTING)
             await _depart_and_confirm(
                 gw, _depart_for(gw, step), clock=clock, sleep=sleep, interval=poll, log=log
@@ -272,7 +277,7 @@ async def run_sequence(
             await cleaning_log.record_run(
                 CleaningRun(
                     source=source, mode=step.mode, segment_ids=step.segment_ids,
-                    started_at=now(),
+                    started_at=now(), map_id=confirmed.map_id,
                 )
             )
             log(f"{label}: robot left the dock, waiting for it to finish")

@@ -25,21 +25,22 @@ class SqliteCleaningLog:
             raise ValueError("CleaningRun.started_at must be timezone-aware")
         segments = None if run.segment_ids is None else json.dumps(list(run.segment_ids))
         self._conn.execute(
-            "INSERT INTO cleaning_runs (device_id, source, mode, segment_ids, started_at)"
-            " VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO cleaning_runs (device_id, source, mode, segment_ids, started_at, map_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
             (
                 self._device_id,
                 run.source.value,
                 run.mode.value,
                 segments,
                 run.started_at.astimezone(UTC).isoformat(),
+                run.map_id,
             ),
         )
         self._conn.commit()
 
     async def list_runs(self) -> list[CleaningRun]:
         rows = self._conn.execute(
-            "SELECT source, mode, segment_ids, started_at FROM cleaning_runs"
+            "SELECT source, mode, segment_ids, started_at, map_id FROM cleaning_runs"
             " WHERE device_id = ? ORDER BY started_at, id",
             (self._device_id,),
         ).fetchall()
@@ -50,17 +51,22 @@ class SqliteCleaningLog:
                 mode=CleaningMode(mode),
                 segment_ids=None if segments is None else tuple(json.loads(segments)),
                 started_at=datetime.fromisoformat(started_at),
+                map_id=map_id,
             )
-            for source, mode, segments, started_at in rows
+            for source, mode, segments, started_at, map_id in rows
         ]
 
-    async def last_cleaned(self, segment_ids: Iterable[int]) -> dict[int, datetime]:
+    async def last_cleaned(
+        self, segment_ids: Iterable[int], map_id: int | None = None
+    ) -> dict[int, datetime]:
         # MAX(started_at) per requested segment (docs/adr/0003), folded in Python because
         # segment lists live as JSON on the run row. A whole-house run stores NULL, so it
         # counts towards every requested segment.
         wanted = frozenset(segment_ids)
         latest: dict[int, datetime] = {}
         for run in await self.list_runs():
+            if None not in (map_id, run.map_id) and run.map_id != map_id:
+                continue
             covered = wanted if run.segment_ids is None else wanted.intersection(run.segment_ids)
             for segment_id in covered:
                 if segment_id not in latest or run.started_at > latest[segment_id]:

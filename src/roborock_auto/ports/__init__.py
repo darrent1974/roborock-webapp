@@ -13,7 +13,7 @@ from roborock_auto.ports.cleaning_history import CleaningHistoryPort
 from roborock_auto.ports.cleaning_log import CleaningLogPort
 from roborock_auto.ports.lifecycle import ConnectionPort
 from roborock_auto.ports.maintenance import MaintenancePort
-from roborock_auto.ports.mapping import MapPort
+from roborock_auto.ports.mapping import LevelPort, MapPort
 from roborock_auto.ports.occurrences import OccurrencePort
 from roborock_auto.ports.onboarding import OnboardingPort
 from roborock_auto.ports.robot import (
@@ -34,6 +34,7 @@ __all__ = [
     "CleaningLogPort",
     "CleaningSettingsPort",
     "ConnectionPort",
+    "LevelPort",
     "MaintenancePort",
     "MapPort",
     "OccurrencePort",
@@ -57,6 +58,7 @@ class RobotGateway(
     CleaningHistoryPort,
     RoutinePort,
     MapPort,
+    LevelPort,
     MaintenancePort,
     OnboardingPort,
     Protocol,

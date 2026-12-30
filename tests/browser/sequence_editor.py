@@ -14,6 +14,7 @@ def step(mode, carpet, segment_ids, repeat):
         "mode": mode,
         "carpet": carpet,
         "segment_ids": segment_ids,
+        "map_id": None,
         "repeat": repeat,
         "fan_power": None,
         "water_mode": None,

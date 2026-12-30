@@ -20,8 +20,10 @@ from roborock_auto.domain.models import (
     CleaningRun,
     CleanSettings,
     CleanSource,
+    DeviceStatus,
 )
 from roborock_auto.domain.policies import (
+    on_level,
     resolve_setup,
     settings_after_mode_switch,
     setup_settings,
@@ -41,22 +43,34 @@ class SettingsNotConfirmed(RuntimeError):
     """The robot did not report the settings requested for a new clean."""
 
 
+class WrongLevel(SettingsNotConfirmed):
+    """The rooms asked for are on a level the robot is not using."""
+
+
+def check_level(status: DeviceStatus, map_id: int | None) -> None:
+    if not on_level(status, map_id):
+        raise WrongLevel(
+            "These rooms are on a different level from the one the robot is using. "
+            "Clean not started."
+        )
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-async def verify_cleaning_mode(gw: RobotStatusPort, mode: CleaningMode) -> None:
+async def verify_before_departure(
+    gw: RobotStatusPort, mode: CleaningMode, map_id: int | None
+) -> DeviceStatus:
+    """The last read before the robot is sent out: right mode, and still the right level."""
     status = await gw.get_status()
+    check_level(status, map_id)
     if status.cleaning_mode != mode.value:
         raise SettingsNotConfirmed(
             f"Cleaning mode not confirmed: requested {mode.value}, "
             f"robot reported {status.cleaning_mode or 'unknown'}. Clean not started."
         )
-
-
-async def read_setup(gw: RobotStatusPort, store: SetupSettingsPort) -> CleanSettings:
-    """Setup as it stands before a mode switch overwrites the robot's copy of it."""
-    return resolve_setup(await store.get_setup_settings(), setup_settings(await gw.get_status()))
+    return status
 
 
 def settings_commands(
@@ -87,13 +101,18 @@ async def start_clean(
     segment_ids: list[int] | None,
     repeat: int = 1,
     carpet_mode: CarpetMode | None = None,
+    map_id: int | None = None,
     now: Callable[[], datetime] = utc_now,
 ) -> None:
     if segment_ids is not None and not segment_ids:
         raise ValueError("segment_ids must be None (whole house) or name at least one segment")
     if carpet_mode is CarpetMode.UNKNOWN:
         raise ValueError("cannot set carpet mode to 'unknown'")
-    setup = await read_setup(gw, setup_store)
+    before = await gw.get_status()
+    # Before any setting is sent, so a wrong-level request leaves the robot untouched.
+    check_level(before, map_id)
+    # Setup as it stands before the mode switch overwrites the robot's copy of it.
+    setup = resolve_setup(await setup_store.get_setup_settings(), setup_settings(before))
     await gw.set_cleaning_mode(mode)
     for what, send in settings_commands(gw, settings_after_mode_switch(mode, CleanSettings(), setup)):
         try:
@@ -102,7 +121,7 @@ async def start_clean(
             _LOGGER.warning("could not set %s, cleaning with the mode's default: %s", what, exc)
     if carpet_mode is not None:
         await gw.set_carpet_mode(carpet_mode)
-    await verify_cleaning_mode(gw, mode)
+    confirmed = await verify_before_departure(gw, mode, map_id)
     if carpet_mode is not None:
         reported_carpet = await gw.get_carpet_mode()
         if reported_carpet is not carpet_mode:
@@ -121,5 +140,6 @@ async def start_clean(
             mode=mode,
             segment_ids=None if segment_ids is None else tuple(segment_ids),
             started_at=now(),
+            map_id=confirmed.map_id,
         )
     )

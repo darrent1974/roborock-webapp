@@ -43,6 +43,7 @@ def step_body(step: Step) -> dict:
         "fan_power": _value(step.settings.fan_power),
         "water_mode": _value(step.settings.water_mode),
         "mop_route": _value(step.settings.mop_route),
+        "map_id": step.map_id,
     }
 
 

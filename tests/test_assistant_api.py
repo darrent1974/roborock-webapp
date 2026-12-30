@@ -13,7 +13,10 @@ def client_for(assistant):
     app = FastAPI()
     app.include_router(router)
     app.state.assistant = assistant
-    app.state.gateway = SimpleNamespace(list_rooms=AsyncMock(return_value=[Room(7, 'Kitchen')]))
+    app.state.gateway = SimpleNamespace(
+        list_rooms=AsyncMock(return_value=[Room(7, 'Kitchen')]),
+        get_status=AsyncMock(return_value=SimpleNamespace(map_id=0)),
+    )
     app.state.config = SimpleNamespace(timezone='Australia/Sydney')
     app.state.recent_cleaning = SimpleNamespace(read=AsyncMock(return_value={
         'last_record': None, 'record_available': True, 'record_stale': False,

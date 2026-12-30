@@ -182,7 +182,8 @@ class MapInteractions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.page.evaluate("mapLoading"))
 
     async def status_response(self, **overrides):
-        status = {"state_name": "charging", "battery": 100, "docked": True, "in_cleaning": False, "cleaning": False, "error": None, "dock_error": None, "drying_mop": True, "map_ok": True, **overrides}
+        status = {"state_name": "charging", "battery": 100, "docked": True, "in_cleaning": False, "cleaning": False, "error": None, "dock_error": None, "drying_mop": True, "map_ok": True,
+                  "setup": {"fan_power": "balanced", "mop_route": "standard", "water_mode": "standard"}, **overrides}
         await self.page.route("**/status", lambda route: route.fulfill(content_type="application/json", body=json.dumps(status)))
         await self.page.evaluate("appDataLoaded = true; refreshStatus()")
 
@@ -307,7 +308,7 @@ class MapInteractions(unittest.IsolatedAsyncioTestCase):
             const first=calls===1;
             if(first) await pending;
             active--;
-            return {ok:!first,json:async()=>({state_name:'charging',battery:100,docked:true,in_cleaning:false,cleaning:false,error:null})};
+            return {ok:!first,json:async()=>({state_name:'charging',battery:100,docked:true,in_cleaning:false,cleaning:false,error:null,setup:{}})};
           };
           try {
             const polls=[refreshStatus(),refreshStatus(),refreshStatus()];

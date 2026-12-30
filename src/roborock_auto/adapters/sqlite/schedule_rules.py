@@ -34,7 +34,9 @@ def _encode_action(action: Action) -> tuple[str, str]:
     if isinstance(action, SequenceAction):
         return _SEQUENCE, json.dumps({"sequence_id": action.sequence_id})
     segments = None if action.segment_ids is None else list(action.segment_ids)
-    return _CLEAN, json.dumps({"mode": action.mode.value, "segment_ids": segments})
+    return _CLEAN, json.dumps(
+        {"mode": action.mode.value, "segment_ids": segments, "map_id": action.map_id}
+    )
 
 
 def _parse_action(action_type: str, action_json: str) -> Action:
@@ -47,6 +49,7 @@ def _parse_action(action_type: str, action_json: str) -> Action:
     return CleanAction(
         mode=CleaningMode(payload["mode"]),
         segment_ids=None if segments is None else tuple(segments),
+        map_id=payload.get("map_id"),
     )
 
 

@@ -107,6 +107,8 @@ class DeviceStatus:
     cleaning: bool = False
     cleaning_mode: str | None = None
     drying_mop: bool | None = None
+    # The saved map (level of the home) the robot is using; None when it reports none.
+    map_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,8 @@ class CleaningRun:
     mode: CleaningMode
     segment_ids: tuple[int, ...] | None
     started_at: datetime
+    # Segment numbers repeat across levels, so they only mean something with their map.
+    map_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +132,7 @@ class RoomInterval:
 
     segment_id: int
     interval: timedelta
+    map_id: int | None = None
 
     def __post_init__(self) -> None:
         if self.interval <= timedelta(0):
@@ -143,6 +148,7 @@ class SegmentOverdue:
     interval: timedelta
     last_cleaned_at: datetime | None
     priority: float | None
+    map_id: int | None = None
 
     @property
     def never_cleaned(self) -> bool:
@@ -217,6 +223,8 @@ class CleanAction:
 
     mode: CleaningMode
     segment_ids: tuple[int, ...] | None
+    # The level the Segments belong to. None: any level (the whole house, or not recorded).
+    map_id: int | None = None
 
     def __post_init__(self) -> None:
         if self.segment_ids is not None and not self.segment_ids:
@@ -234,6 +242,8 @@ class Step:
     segment_ids: tuple[int, ...] | None
     repeat: int = 1  # passes per room; the firmware only repeats room cleans
     settings: CleanSettings = CleanSettings()
+    # The level the Segments belong to. None: any level (the whole house, or not recorded).
+    map_id: int | None = None
 
     def __post_init__(self) -> None:
         if self.carpet not in (CarpetMode.RISE, CarpetMode.AVOID):
@@ -266,6 +276,9 @@ class Sequence:
             raise ValueError("a Sequence needs a name")
         if not self.steps:
             raise ValueError("a Sequence needs at least one Step")
+        if len({step.map_id for step in self.steps if step.map_id is not None}) > 1:
+            # The robot cannot carry itself between levels part-way through.
+            raise ValueError("a Sequence's rooms must all be on one level")
 
 
 @dataclass(frozen=True)
@@ -351,6 +364,15 @@ class Room:
     # for click-to-select overlays. None when the geometry is unknown (e.g. list_rooms).
     bbox: tuple[float, float, float, float] | None = None
     color: str | None = None
+
+
+@dataclass(frozen=True)
+class RobotMap:
+    """One saved map: a level of the home, with the rooms the robot knows on it."""
+
+    map_id: int
+    name: str
+    rooms: tuple[Room, ...] = ()
 
 
 @dataclass(frozen=True)

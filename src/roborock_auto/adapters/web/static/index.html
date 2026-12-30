@@ -231,6 +231,10 @@
   .map-card { padding: 12px; }
   .map-head { display: flex; align-items: center; gap: 10px; margin: 4px 6px 10px; }
   .map-head h2 { margin: 0; flex: 1; }
+  .level-row { display: flex; align-items: center; gap: 10px; margin: 0 6px 10px; }
+  .level-row[hidden] { display: none; }
+  .level-row label { font-weight: 600; }
+  .level-row select { flex: 1; min-width: 0; }
   .map-badge {
     display: none; font-size: 0.7rem; font-weight: 700; padding: 4px 10px; border-radius: 999px;
     background: color-mix(in srgb, var(--warning) 20%, transparent); color: var(--warning);
@@ -781,6 +785,11 @@
             <svg viewBox="0 0 16 16"><path d="M8 3a5 5 0 1 0 5 5h-1.5A3.5 3.5 0 1 1 8 4.5V7l3.5-3L8 1v2z"/></svg>
             Rotate
           </button>
+        </div>
+        <!-- shown only when the robot has more than one saved map -->
+        <div class="level-row" id="level-row" hidden>
+          <label for="level-select">Level</label>
+          <select class="input" id="level-select" onchange="switchLevel()"></select>
         </div>
         <!-- zoom wrapper carries pan/zoom; the rotor inside it carries rotation, so the
              two transforms compose without knowing about each other. img + overlay share
@@ -1407,6 +1416,74 @@ function initMapZoom() {
   }, true);
 }
 
+/* ---------- levels ---------- */
+// Segment numbers repeat across levels, so rooms are always named through their level.
+// roomsMapId is the level roomsCache was loaded for; every clean sends it, and the server
+// refuses to start rooms from a level the robot is not using.
+let levels = [], roomsMapId = null, levelSwitching = false;
+const multiLevel = () => levels.length > 1;
+function levelName(mapId) {
+  return levels.find((m) => m.map_id === mapId)?.name || `Map ${mapId + 1}`;
+}
+function roomsOn(mapId) {
+  if (mapId == null || mapId === roomsMapId) return roomsCache;
+  return levels.find((m) => m.map_id === mapId)?.rooms || [];
+}
+const otherLevel = (mapId) => mapId != null && mapId !== roomsMapId;
+const levelSuffix = (mapId) => mapId != null && multiLevel() ? ` (${levelName(mapId)})` : "";
+function roomNames(ids, mapId) { return ids.map((id) => roomName(id, mapId)).join(", ") + levelSuffix(mapId); }
+
+function renderLevels() {
+  $("level-row").hidden = !multiLevel();
+  $("level-select").innerHTML = levels.map((m) => `<option value="${m.map_id}">${esc(m.name)}</option>`).join("");
+  if (roomsMapId != null) $("level-select").value = String(roomsMapId);
+  syncLevelSelect();
+}
+function syncLevelSelect() {
+  const busy = robotBusy();
+  $("level-select").disabled = busy || levelSwitching || roomsMapId == null;
+  $("level-select").title = busy ? "The level can change once the robot has finished" : "The level the robot is on";
+}
+async function switchLevel() {
+  const mapId = Number($("level-select").value);
+  if (mapId === roomsMapId) return;
+  if (!liveConfirm(`Switch the robot to the "${levelName(mapId)}" map? Do this only when the robot is on that level.`)) {
+    renderLevels();
+    return;
+  }
+  levelSwitching = true;
+  syncLevelSelect();
+  toast(`Switching to ${levelName(mapId)}…`);
+  const res = await api("/map", "POST", { map_id: mapId });
+  levelSwitching = false;
+  await refreshStatus();  // picks up the level the robot really reports, and reloads for it
+  renderLevels();
+  if (!res.ok) toast(res.detail, true);
+  else toast(`Now on ${levelName(mapId)}`);
+}
+// The robot is on another level than the page shows, switched here or in the Roborock app.
+// Selections and proposals name the old level's rooms, so none of them may carry over.
+let levelReloading = null;
+function reloadForLevel() {
+  if (levelReloading) return levelReloading;
+  levelReloading = (async () => {
+    if (appDataLoading) await appDataLoading.catch(() => {});
+    appDataLoaded = false;
+    roomsCache = [];
+    mapRoomColors.clear();
+    activeClean = null;
+    if ($("clean-review").open && !cleanSubmitting) $("clean-review").close();
+    if (assistantPlan) consumeAssistantPlan(assistantPlan);
+    $("rooms").innerHTML = "";
+    $("map-overlay").innerHTML = "";
+    setRobotMapData(null);
+    resetZoom();
+    syncCleanBtn();
+    await loadAppData();
+  })().catch(() => {}).finally(() => { levelReloading = null; });
+  return levelReloading;
+}
+
 /* ---------- rooms ---------- */
 const mapRoomColors = new Map();
 function roomColor(id) {
@@ -1429,11 +1506,12 @@ let pendingRoomClick = 0;
 function toggleRoom(id) {
   const chip = document.querySelector(`#rooms .chip[data-id="${id}"]`);
   const region = document.querySelector(`#map-overlay .map-region[data-id="${id}"]`);
-  const src = chip || region;
-  if (!src) return;
-  const next = !src.classList.contains("sel");
+  // Selection lives on the chips. Marking a chipless region would look selected while
+  // Clean, seeing no selection, did the whole floor.
+  if (!chip) { toast("This room can't be selected yet. Reload the page to try again.", true); return; }
+  const next = !chip.classList.contains("sel");
   const hadSelection = selectedRoomIds().length > 0;
-  if (chip) chip.classList.toggle("sel", next);
+  chip.classList.toggle("sel", next);
   if (region) region.classList.toggle("sel", next);
   for (const el of [chip, region]) if (el) el.setAttribute("aria-pressed", String(next));
   requestAnimationFrame(layoutMapLabels);
@@ -1591,13 +1669,13 @@ let lastMapAt = null, lastStatusAt = null;
 
 function cleaningDraft() {
   const ids = selectedRoomIds(), mode = roomMode();
-  return {segment_ids: ids.length ? ids : null, mode,
+  return {segment_ids: ids.length ? ids : null, map_id: ids.length ? roomsMapId : null, mode,
     carpet: mode === 'two-stage' ? 'avoid' : plannedCarpetMode,
     repeat: mode === 'two-stage' || !ids.length ? 1 : roomPasses()};
 }
 function cleanPlanRows(plan) {
   return [
-    ['Rooms', plan.segment_ids ? plan.segment_ids.map(roomName).join(', ') : 'Whole floor'],
+    ['Rooms', plan.segment_ids ? roomNames(plan.segment_ids, plan.map_id) : 'Whole floor' + levelSuffix(roomsMapId)],
     ['Mode', CLEAN_MODE_LABELS[plan.mode]],
     ['Carpet', plan.mode === 'two-stage' ? 'Rise during vacuuming; Avoid during mopping' : CARPET_LABELS[plan.carpet]],
     ['Passes', plan.mode === 'two-stage' ? '1 vacuum pass, then 1 mop pass' : plan.segment_ids ? `${plan.repeat} per room` : '1 whole-floor pass'],
@@ -1660,8 +1738,8 @@ function setReviewMode(queue) {
 // the one the button starts; anything else is the single Step the user described.
 function queueRequest(plan) {
   const label = planLabel(plan);
-  if (plan.mode === 'two-stage') return {label, preset: 'two-stage', segment_ids: plan.segment_ids};
-  return {label, steps: [{mode: plan.mode, carpet: plan.carpet, segment_ids: plan.segment_ids, repeat: plan.repeat}]};
+  if (plan.mode === 'two-stage') return {label, preset: 'two-stage', segment_ids: plan.segment_ids, map_id: plan.map_id};
+  return {label, steps: [{mode: plan.mode, carpet: plan.carpet, segment_ids: plan.segment_ids, repeat: plan.repeat, map_id: plan.map_id}]};
 }
 function planLabel(plan) {
   const [rooms, mode] = cleanPlanRows(plan);
@@ -1701,8 +1779,8 @@ async function confirmClean() {
     if (reviewQueues) { await queueClean(plan, assistantSource); return; }
     $('confirm-clean').textContent = plan.mode === 'two-stage' ? 'Starting sequence…' : 'Checking settings…';
     const path = plan.mode === 'two-stage' ? '/clean/two-stage' : plan.segment_ids ? '/clean/segments' : '/start';
-    const body = plan.mode === 'two-stage' ? (plan.segment_ids ? {segment_ids: plan.segment_ids} : {})
-      : {mode: plan.mode, carpet_mode: plan.carpet, ...(plan.segment_ids ? {segment_ids: plan.segment_ids, repeat: plan.repeat} : {})};
+    const body = plan.mode === 'two-stage' ? (plan.segment_ids ? {segment_ids: plan.segment_ids, map_id: plan.map_id} : {})
+      : {mode: plan.mode, carpet_mode: plan.carpet, ...(plan.segment_ids ? {segment_ids: plan.segment_ids, repeat: plan.repeat, map_id: plan.map_id} : {})};
     const response = await fetch(path, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
     const data = await response.json().catch(() => ({}));
     if (response.status === 409 && robotBusy()) {
@@ -1828,7 +1906,7 @@ async function refreshRecentCleaning() {
     } else parts.push('No completion record available.');
     $('recent-clean-record').textContent = parts.join(' · ');
     $('recent-clean-requests').textContent = (data.recent_requests || []).slice(0,3).map(request => {
-      const scope = request.segment_ids ? request.segment_ids.map(roomName).join(', ') : 'whole floor';
+      const scope = request.segment_ids ? roomNames(request.segment_ids, request.map_id) : 'whole floor' + levelSuffix(request.map_id);
       return `Requested: ${CLEAN_MODE_LABELS[request.mode] || request.mode} · ${scope} · ${new Date(request.started_at).toLocaleString()}`;
     }).join('\n');
   } catch { $('recent-clean-record').textContent = 'Completion record temporarily unavailable.'; }
@@ -1963,6 +2041,7 @@ async function refreshStatusOnce() {
   } catch { setOffline(true); return; }
   // An offline boot loaded no rooms/routines: fetch them now the connection is back.
   if (!appDataLoaded) loadAppData().catch(() => {});
+  else if (otherLevel(s.map_id)) reloadForLevel();
 
   const stateLabel = s.state_name.replaceAll("_", " ");
   $("s-state").textContent = stateLabel;
@@ -1989,6 +2068,7 @@ async function refreshStatusOnce() {
   setRobotActivity(activityForStatus(s));
   renderActionBar(s);
   syncSequenceButtons();
+  syncLevelSelect();
 
   // Dock/tank problems (empty clean-water tank, full waste-water tank, ...).
   const db = $("dock-banner");
@@ -2352,8 +2432,8 @@ async function clearQueue() {
 
 /* ---------- schedule ---------- */
 let roomsCache = [];  // set in boot; the schedule cards always speak room names, not Segment numbers
-function roomName(id) {
-  const room = roomsCache.find((r) => r.segment_id === id);
+function roomName(id, mapId = null) {
+  const room = roomsOn(mapId).find((r) => r.segment_id === id);
   return room ? room.name : `room ${id}`;
 }
 
@@ -2413,7 +2493,8 @@ function renderHealth(h) {
 
 /* --- overdue --- */
 function renderOverdue(list) {
-  $("overdue-btn").disabled = !list.some((e) => e.overdue);
+  // The robot can only clean the level it is on; the rest wait for a switch.
+  $("overdue-btn").disabled = !list.some((e) => e.overdue && !otherLevel(e.map_id));
   const el = $("overdue-list");
   if (!list.length) {
     el.innerHTML = `<div class="sched-empty">No Room Intervals yet — set one below to start tracking.</div>`;
@@ -2426,14 +2507,14 @@ function renderOverdue(list) {
     const pr = e.never_cleaned ? "max" : `${e.priority.toFixed(2)}×`;
     const last = e.never_cleaned ? "never cleaned" : `last cleaned ${fmtAgo(e.last_cleaned_at)}`;
     return `<div class="sched-row">
-      <div class="row-top"><b>${roomName(e.segment_id)}</b>${mark}<span class="pill">priority ${pr}</span></div>
+      <div class="row-top"><b>${esc(roomNames([e.segment_id], e.map_id))}</b>${mark}<span class="pill">priority ${pr}</span></div>
       <div class="sched-sub">${last} · every ${plural(e.interval_days, "day")}</div>
     </div>`;
   }).join("");
 }
 
 async function cleanAllOverdue() {
-  if (!liveConfirm("Clean every overdue room now?")) return;
+  if (!liveConfirm(`Clean every overdue room${multiLevel() ? " on this level" : ""} now?`)) return;
   const res = await api("/clean/overdue", "POST", { mode: segValue("seg-overdue-mode") });
   if (!res.ok) { toast(res.detail, true); return; }
   const n = (res.data.segment_ids || []).length;
@@ -2447,10 +2528,10 @@ function renderIntervals(list) {
   const el = $("interval-list");
   if (!list.length) { el.innerHTML = `<div class="sched-empty">No intervals set.</div>`; return; }
   el.innerHTML = list.map((i) => `<div class="sched-row"><div class="row-top">
-      <b>${roomName(i.segment_id)}</b>
+      <b>${esc(roomNames([i.segment_id], i.map_id))}</b>
       <span class="pill">every ${plural(i.interval_days, "day")}</span>
-      <button class="reset-btn" title="Edit this interval" onclick="editInterval(${i.segment_id}, ${i.interval_days})">Edit</button>
-      <button class="reset-btn" title="Stop tracking this room" onclick="removeInterval(${i.segment_id})">Remove</button>
+      ${otherLevel(i.map_id) ? "" : `<button class="reset-btn" title="Edit this interval" onclick="editInterval(${i.segment_id}, ${i.interval_days})">Edit</button>`}
+      <button class="reset-btn" title="Stop tracking this room" onclick="removeInterval(${i.segment_id}, ${i.map_id})">Remove</button>
     </div></div>`).join("");
 }
 function editInterval(segmentId, days) {
@@ -2462,22 +2543,23 @@ async function saveInterval() {
   const segmentId = Number($("interval-room").value);
   const days = Number($("interval-days").value);
   if (!(days > 0)) { toast("The interval must be a positive number of days", true); return; }
-  const res = await api("/intervals", "POST", { segment_id: segmentId, interval_days: days });
+  const res = await api("/intervals", "POST", { segment_id: segmentId, interval_days: days, map_id: roomsMapId });
   if (!res.ok) { toast(res.detail, true); return; }
   toast(`${roomName(segmentId)} — every ${plural(days, "day")}`);
   $("interval-days").value = "";
   refreshSchedule();
 }
-async function removeInterval(segmentId) {
-  const res = await api(`/intervals/${segmentId}`, "DELETE");
+async function removeInterval(segmentId, mapId) {
+  const res = await api(`/intervals/${segmentId}${mapId == null ? "" : `?map_id=${mapId}`}`, "DELETE");
   if (!res.ok) { toast(res.detail, true); return; }
-  toast(`${roomName(segmentId)} — interval removed`);
+  toast(`${roomNames([segmentId], mapId)} — interval removed`);
   refreshSchedule();
 }
 
 /* --- schedule rules --- */
 let rulesCache = [];
 let editingRuleId = null;   // null = the form is creating, not editing
+let ruleMapId = null;       // the level the form's rooms are on; an edited rule keeps its own
 let editingEnabled = true;  // preserved through an edit so Save does not re-enable a paused rule
 
 function renderRules(rules) {
@@ -2488,7 +2570,7 @@ function renderRules(rules) {
     const days = r.recurrence.days.map((d) => DAY_SHORT[d]).join(" ");
     const what = r.action.type === "sequence"
       ? `Sequence · ${esc(sequenceName(r.action.sequence_id))}`
-      : `${MODE_LABEL[r.action.mode]} · ${r.action.segment_ids == null ? "whole house" : r.action.segment_ids.map(roomName).join(", ")}`;
+      : `${MODE_LABEL[r.action.mode]} · ${r.action.segment_ids == null ? "whole house" : esc(roomNames(r.action.segment_ids, r.action.map_id))}`;
     const next = !r.enabled ? `<span class="pill">disabled</span>`
       : r.next_fires_at ? `<span class="pill on">next ${fmtWhen(r.next_fires_at)}</span>`
       : `<span class="pill">no upcoming firing</span>`;
@@ -2504,6 +2586,13 @@ function renderRules(rules) {
   }).join("");
 }
 
+function renderRuleRooms(ids) {
+  $("rule-rooms").innerHTML = roomsOn(ruleMapId).map((r) =>
+    `<button class="chip${ids.includes(r.segment_id) ? " sel" : ""}" data-id="${r.segment_id}" aria-pressed="false">${esc(r.name)}</button>`).join("");
+}
+function selectedRuleRooms() {
+  return [...$("rule-rooms").children].filter((c) => c.classList.contains("sel")).map((c) => Number(c.dataset.id));
+}
 function openRuleForm(rule) {
   editingRuleId = rule ? rule.id : null;
   editingEnabled = rule ? rule.enabled : true;
@@ -2519,7 +2608,8 @@ function openRuleForm(rule) {
   const ids = clean ? action.segment_ids : null;
   markSeg("seg-rule-scope", ids == null ? "whole" : "rooms");
   $("rule-rooms").hidden = ids == null;
-  [...$("rule-rooms").children].forEach((c) => c.classList.toggle("sel", !!ids && ids.includes(Number(c.dataset.id))));
+  ruleMapId = (ids && action.map_id != null) ? action.map_id : roomsMapId;
+  renderRuleRooms(ids || []);
   markSeg("seg-rule-mode", clean ? action.mode : "vacuum");
   fillRuleSequences(clean ? null : action.sequence_id);
   setRuleAction(action.type);
@@ -2557,7 +2647,7 @@ async function saveRule() {
   const days = [...$("rule-days").children].filter((b) => b.classList.contains("sel")).map((b) => b.dataset.v);
   const at = $("rule-time").value;
   const whole = segValue("seg-rule-scope") === "whole";
-  const ids = [...$("rule-rooms").children].filter((c) => c.classList.contains("sel")).map((c) => Number(c.dataset.id));
+  const ids = selectedRuleRooms();
   const bySequence = segValue("seg-rule-action") === "sequence";
   const sequenceId = Number($("rule-sequence").value);
   if (!name) return ruleError("Give the rule a name");
@@ -2570,7 +2660,7 @@ async function saveRule() {
     recurrence: { days, at },
     action: bySequence
       ? { type: "sequence", sequence_id: sequenceId }
-      : { type: "clean", mode: segValue("seg-rule-mode"), segment_ids: whole ? null : ids },
+      : { type: "clean", mode: segValue("seg-rule-mode"), segment_ids: whole ? null : ids, map_id: whole ? null : ruleMapId },
     enabled: editingEnabled,
   };
   const res = editingRuleId == null
@@ -2691,7 +2781,7 @@ function sequenceName(id) {
 // "Vacuum · Bathroom, Bathroom1 · carpet Rise · Turbo": segment_ids null means the whole
 // house; a setting left Same as Setup is not shown.
 function stepSummary(step) {
-  const where = step.segment_ids == null ? "Whole house" : step.segment_ids.map(roomName).join(", ");
+  const where = step.segment_ids == null ? "Whole house" : roomNames(step.segment_ids, step.map_id);
   const passes = step.repeat > 1 ? ` · ${step.repeat} passes` : "";
   const fan = step.fan_power ? ` · ${FAN_WORDS[step.fan_power] || step.fan_power}` : "";
   const water = step.water_mode ? ` · ${WATER_WORDS[step.water_mode] || step.water_mode} water` : "";
@@ -2725,7 +2815,9 @@ function renderSequences() {
       <div class="row-top"><b>${esc(q.name)}</b><span class="pill">${plural(q.steps.length, "step")}</span></div>
       ${q.steps.map((step, i) => `<div class="sched-sub">${i + 1}. ${esc(stepSummary(step))}</div>`).join("")}
       <div class="row-top" style="margin-top: 2px">
-        ${busy
+        ${q.steps.some((step) => otherLevel(step.map_id))
+          ? `<button class="reset-btn seq-run-btn" disabled title="Its rooms are on a different level">Switch level to run</button>`
+          : busy
           ? `<button class="reset-btn go seq-run-btn" title="Add this Sequence to Up next; it starts once the robot is home" onclick="queueSequence(${q.id})">Add to Up next</button>`
           : `<button class="reset-btn go seq-run-btn" title="Run this Sequence now" onclick="runSequence(${q.id})">Run</button>`}
         <button class="reset-btn" title="Edit this Sequence" onclick="editSequence(${q.id})">Edit</button>
@@ -2766,6 +2858,8 @@ function templateBathroomsFirst() {
 function openSequenceEditor(draft) {
   listError(null);
   seqDraft = draft || { id: null, name: "", steps: [draftStep("vacuum", "avoid")] };
+  // An edited Sequence stays on the level its rooms are on; a new one is for this level.
+  if (seqDraft.mapId == null) seqDraft.mapId = roomsMapId;
   $("seq-editor-title").textContent = seqDraft.id == null ? "New sequence" : "Edit sequence";
   $("seq-name").value = seqDraft.name;
   $("seq-editor").hidden = false;
@@ -2780,6 +2874,7 @@ function editSequence(id) {
   openSequenceEditor({
     id: q.id,
     name: q.name,
+    mapId: q.steps.find((step) => step.map_id != null)?.map_id,
     steps: q.steps.map((step) => draftStep(step.mode, step.carpet, step.segment_ids, step)),
   });
 }
@@ -2802,10 +2897,10 @@ function segButtons(field, value, options) {
 function renderDraftSteps() {
   const n = seqDraft.steps.length;
   $("seq-steps").innerHTML = seqDraft.steps.map((step, i) => {
-    const chips = roomsCache.map((r) =>
+    const chips = roomsOn(seqDraft.mapId).map((r) =>
       `<button class="chip${step.ids.includes(r.segment_id) ? " sel" : ""}" data-id="${r.segment_id}">${esc(r.name)}</button>`).join("");
     const summary = step.scope === "rooms" && !step.ids.length ? "Pick at least one room"
-      : stepSummary({ ...step, segment_ids: step.scope === "whole" ? null : step.ids, repeat: draftRepeat(step) });
+      : stepSummary({ ...step, segment_ids: step.scope === "whole" ? null : step.ids, repeat: draftRepeat(step), map_id: seqDraft.mapId });
     return `<div class="seq-step" data-i="${i}">
       <div class="seq-step-head">
         <b>Step ${i + 1}</b>
@@ -2859,7 +2954,7 @@ function onStepClick(e) {
     const id = Number(btn.dataset.id);
     const picked = step.ids.includes(id) ? step.ids.filter((x) => x !== id) : [...step.ids, id];
     // Map order, not tap order, so the summary reads the same before and after saving.
-    step.ids = roomsCache.map((r) => r.segment_id).filter((x) => picked.includes(x));
+    step.ids = roomsOn(seqDraft.mapId).map((r) => r.segment_id).filter((x) => picked.includes(x));
   } else {
     const seg = btn.closest("[data-field]");
     if (!seg) return;
@@ -2900,6 +2995,7 @@ async function saveSequence() {
       mode: step.mode,
       carpet: step.carpet,
       segment_ids: step.scope === "whole" ? null : step.ids,
+      map_id: step.scope === "whole" ? null : seqDraft.mapId,
       repeat: draftRepeat(step),
       fan_power: step.fan_power,
       water_mode: step.water_mode,
@@ -3075,11 +3171,23 @@ async function loadAppDataOnce() {
     renderCleaningDraft();
   } catch { /* unsupported settings stay disabled until capabilities load */ }
 
+  // The level is read before the rooms: if it changes in between, the rooms carry the old
+  // level's number and the server refuses them, rather than the reverse.
+  const levelResponse = await fetch('/status');
+  if (!levelResponse.ok) throw new Error('Level unavailable');
+  const mapId = (await levelResponse.json()).map_id ?? null;
   const response = await fetch('/rooms');
   if (!response.ok) throw new Error('Rooms unavailable');
   const rooms = await response.json();
   if (!Array.isArray(rooms)) throw new Error('Rooms unavailable');
+  try {
+    const mapsResponse = await fetch('/maps');
+    const maps = mapsResponse.ok ? await mapsResponse.json() : null;
+    if (Array.isArray(maps)) levels = maps;
+  } catch { /* names of other levels are missing until the next load */ }
   roomsCache = rooms;
+  roomsMapId = mapId;
+  renderLevels();
   $('rooms-loading').hidden = true;
   $("rooms").innerHTML = rooms.map((r) =>
     `<button class="chip" data-id="${r.segment_id}" aria-pressed="false">${esc(r.name)}</button>`).join("");
@@ -3087,9 +3195,10 @@ async function loadAppDataOnce() {
 
   // Schedule cards: rooms are picked by name everywhere, never by Segment number.
   $("interval-room").innerHTML = rooms.map((r) =>
-    `<option value="${r.segment_id}">${r.name}</option>`).join("");
-  $("rule-rooms").innerHTML = rooms.map((r) =>
-    `<button class="chip" data-id="${r.segment_id}" aria-pressed="false">${esc(r.name)}</button>`).join("");
+    `<option value="${r.segment_id}">${esc(r.name)}</option>`).join("");
+  // An open form keeps the level and rooms it was opened with.
+  if ($("rule-form").hidden) ruleMapId = roomsMapId;
+  renderRuleRooms(selectedRuleRooms());
 
   await refreshCarpetReadback();
   appDataLoaded = true;

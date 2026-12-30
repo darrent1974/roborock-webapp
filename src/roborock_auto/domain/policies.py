@@ -46,6 +46,25 @@ def ready_to_start(status: DeviceStatus) -> bool:
     return status.docked and not status.in_cleaning and status.error is None
 
 
+def on_level(status: DeviceStatus, map_id: int | None) -> bool:
+    """True when rooms saved for `map_id` may be cleaned now. Segment numbers repeat across
+    levels, so the wrong level would clean the wrong rooms. A robot that reports no map
+    fails the check: unknown is not a match."""
+    return map_id is None or status.map_id == map_id
+
+
+def can_switch_level(status: DeviceStatus) -> bool:
+    """Loading another map mid-job would abandon the job, and a state that carries no
+    information cannot vouch that there is none. Off the dock is fine: a level the robot
+    was carried to often has no dock."""
+    return (
+        not status.in_cleaning
+        and not status.cleaning
+        and status.state_name != "paused"
+        and status.state_name not in INDETERMINATE_STATES
+    )
+
+
 def job_stalled(status: DeviceStatus) -> bool:
     """Paused mid-job, or the job ended somewhere other than the dock (user cancelled).
     Either way the robot is not progressing and will not come home on its own. An
@@ -161,10 +180,18 @@ def overdue_report(
             priority=clean_priority(
                 interval.interval, last_cleaned.get(interval.segment_id), now
             ),
+            map_id=interval.map_id,
         )
         for interval in intervals
     ]
+    return worst_first(entries)
+
+
+def worst_first(entries: Sequence[SegmentOverdue]) -> list[SegmentOverdue]:
     return sorted(
         entries,
-        key=lambda e: (e.priority is not None, -(e.priority or 0.0), e.segment_id),
+        key=lambda e: (
+            e.priority is not None, -(e.priority or 0.0), e.segment_id,
+            -1 if e.map_id is None else e.map_id,
+        ),
     )

@@ -49,11 +49,14 @@ class RecentCleaning:
                     'mode': run.mode.value,
                     'segment_ids': list(run.segment_ids) if run.segment_ids is not None else None,
                     'source': run.source.value,
+                    'map_id': run.map_id,
                 } for run in runs],
             }
 
 
-def assistant_evidence(recent: dict) -> list[dict]:
+def assistant_evidence(recent: dict, map_id: int | None = None) -> list[dict]:
+    """Without requests known to be on another level than `map_id`: the assistant only has
+    this level's room names, and the same number is a different room there."""
     evidence = []
     if recent['last_record']:
         evidence.append({
@@ -61,5 +64,7 @@ def assistant_evidence(recent: dict) -> list[dict]:
             'stale': recent['record_stale'],
         })
     for index, run in enumerate(recent['recent_requests']):
+        if None not in (map_id, run.get('map_id')) and run['map_id'] != map_id:
+            continue
         evidence.append({**run, 'id': f'app:{index}', 'type': 'app_request'})
     return evidence

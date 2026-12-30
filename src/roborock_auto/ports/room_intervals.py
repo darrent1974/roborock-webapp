@@ -16,11 +16,11 @@ from roborock_auto.domain.models import RoomInterval
 @runtime_checkable
 class RoomIntervalPort(Protocol):
     async def set_interval(self, interval: RoomInterval) -> None:
-        """Set or replace one Segment's Room Interval."""
+        """Set or replace one Segment's Room Interval, on its own level."""
         ...
 
     async def list_intervals(self) -> list[RoomInterval]: ...
 
-    async def remove_interval(self, segment_id: int) -> bool:
+    async def remove_interval(self, segment_id: int, map_id: int | None = None) -> bool:
         """True when a Room Interval was there to remove."""
         ...

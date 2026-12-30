@@ -10,8 +10,16 @@ this app owns only what the firmware cannot answer, which is what *we* intended 
 
 **Segment**:
 A room, as one robot's map numbers it. Segment numbers are scoped to a device, never
-global: segment 16 on one robot has nothing to do with segment 16 on another.
+global: segment 16 on one robot has nothing to do with segment 16 on another. They also
+repeat across Levels, so a saved Segment always records its Level.
 _Avoid_: Room ID, zone
+
+**Level**:
+One saved map: a floor of the home, with its own Segments. The robot uses one Level at a
+time and cannot tell which it is on; switching changes the map, a person carries the robot.
+Chosen rooms are only cleaned while the robot is on their Level; a whole-house Clean
+belongs to none and covers whichever is in use.
+_Avoid_: Floor (as in "whole floor"), multi-map
 
 **Room**:
 A segment plus its human name, as shown in the UI.

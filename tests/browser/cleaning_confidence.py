@@ -20,10 +20,14 @@ class CleaningConfidence(unittest.IsolatedAsyncioTestCase):
         fixtures = {
             "/capabilities": {"model": "Qrevo", "carpet_modes": carpet_modes or ["rise", "avoid"]},
             "/rooms": rooms, "/map-data": {"rooms": []}, "/routines": [], "/consumables": {},
+            "/status": {"map_id": 0}, "/maps": [{"map_id": 0, "name": "Home", "rooms": rooms}],
             "/carpet": {"mode": "rise"}, "/assistant": {"enabled": True, "model": "sonnet"}, "/auth/status": {"mode": "fake", "connected": True},
         }
         async def fixture(route):
-            await route.fulfill(content_type="application/json", body=json.dumps(fixtures[urlsplit(route.request.url).path]))
+            path = urlsplit(route.request.url).path
+            if path not in fixtures:  # the patterns also match longer paths
+                return await route.fallback()
+            await route.fulfill(content_type="application/json", body=json.dumps(fixtures[path]))
         for path in fixtures:
             await self.page.route("**" + path, fixture)
         await self.page.evaluate("loadAppData()")
@@ -48,7 +52,7 @@ class CleaningConfidence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page.locator('#clean-review-details').inner_text(),
                          'Rooms\nStudy\nMode\nMop\nCarpet\nAvoid — stay off carpet\nPasses\n2 per room')
         await self.page.locator('#confirm-clean').click()
-        self.assertEqual(sent, [{"segment_ids": [16], "mode": "mop", "carpet_mode": "avoid", "repeat": 2}])
+        self.assertEqual(sent, [{"segment_ids": [16], "mode": "mop", "carpet_mode": "avoid", "repeat": 2, "map_id": 0}])
         await self.page.wait_for_function("document.getElementById('clean-request-feedback').textContent.length > 0")
         self.assertEqual(await self.page.locator('#clean-request-feedback').inner_text(), 'Settings verified. Clean requested.')
         self.assertEqual(await self.page.locator('#clean-btn').count(), 0)
@@ -127,7 +131,7 @@ class CleaningConfidence(unittest.IsolatedAsyncioTestCase):
         states.append(await self.assistant_snapshot())
         cleared = {"prompt": "", "response": "", "plan": None, "reviewHidden": True}
         self.assertEqual(states, [cleared, cleared, cleared])
-        self.assertEqual(sent, [{"segment_ids": [16], "mode": "vacuum", "carpet_mode": "rise", "repeat": 1}])
+        self.assertEqual(sent, [{"segment_ids": [16], "mode": "vacuum", "carpet_mode": "rise", "repeat": 1, "map_id": 0}])
 
     async def test_cancelled_or_rejected_assistant_clean_preserves_proposal(self):
         proposal = await self.assistant_proposal()
@@ -390,7 +394,7 @@ class CleaningConfidence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page.evaluate("""() => ({open:document.getElementById('clean-review').open,
           error:document.getElementById('clean-review-error').textContent,
           feedback:document.getElementById('clean-request-feedback').textContent,
-          pending:pendingClean, active:activeClean})"""), {"open":True,"error":"Could not confirm the start. Check robot status before retrying.","feedback":"","pending":{"segment_ids":None,"mode":"vacuum","carpet":"avoid","repeat":1},"active":None})
+          pending:pendingClean, active:activeClean})"""), {"open":True,"error":"Could not confirm the start. Check robot status before retrying.","feedback":"","pending":{"segment_ids":None,"map_id":None,"mode":"vacuum","carpet":"avoid","repeat":1},"active":None})
         await self.page.locator('#cancel-clean-review').click()
         await self.page.get_by_role('button',name='Clean',exact=True).first.click()
         await self.page.route('**/assistant',lambda route:route.fulfill(status=503,content_type='text/plain',body='upstream unavailable'))
@@ -455,7 +459,7 @@ class CleaningConfidence(unittest.IsolatedAsyncioTestCase):
 
     async def test_room_failure_does_not_block_live_status_or_map(self):
         await self.page.route('**/rooms',lambda route:route.fulfill(status=503,content_type='text/plain',body='rooms unavailable'))
-        status={"state_name":"charging","battery":81,"docked":True,"cleaning":False,"in_cleaning":False,"error":None}
+        status={"state_name":"charging","battery":81,"docked":True,"cleaning":False,"in_cleaning":False,"error":None,"setup":{}}
         await self.page.route('**/status',lambda route:route.fulfill(content_type='application/json',body=json.dumps(status)))
         await self.page.reload()
         await self.page.wait_for_function("document.getElementById('s-battery').textContent === '81%' && document.getElementById('map').naturalWidth === 600 && document.getElementById('rooms-loading').textContent.includes('unavailable')")
