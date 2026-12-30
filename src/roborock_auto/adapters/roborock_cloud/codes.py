@@ -66,6 +66,7 @@ CLEANING_MODE_NAMES = {
     CleaningMode.VACUUM: "vacuum",
     CleaningMode.MOP: "mop",
     CleaningMode.VAC_AND_MOP: "vac_and_mop",
+    CleaningMode.SMART_PLAN: "smart_mode",
 }
 
 # Our semantic consumable part -> the library's ConsumableAttribute for RESET_CONSUMABLE.

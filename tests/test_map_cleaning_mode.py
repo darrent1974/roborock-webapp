@@ -25,15 +25,15 @@ async def test_map_drawables_follow_current_cleaning_mode_without_extra_status_r
     content.refresh = AsyncMock(side_effect=render)
     gateway._device = SimpleNamespace(v1_properties=SimpleNamespace(status=status, map_content=content))
     frames = []
-    for mode in ("vacuum", "mop", "vac_and_mop", "vacuum", None):
+    for mode in ("vacuum", "mop", "vac_and_mop", "smart_mode", "vacuum", None):
         status.current_cleaning_mode_name = mode
         frames.append(await gateway.get_map_png())
 
     line = [Drawable.PATH, Drawable.CHARGER, Drawable.VACUUM_POSITION]
     mop = [Drawable.MOP_PATH, *line]
     assert {"frames": frames, "drawables": observed, "status_reads": status.refresh.await_count} == {
-        "frames": [b"line-only", b"with-coverage", b"with-coverage", b"line-only", b"line-only"],
-        "drawables": [line, mop, mop, line, line],
+        "frames": [b"line-only", b"with-coverage", b"with-coverage", b"with-coverage", b"line-only", b"line-only"],
+        "drawables": [line, mop, mop, mop, line, line],
         "status_reads": 0,
     }
 
@@ -80,7 +80,7 @@ async def test_existing_vendor_renderer_tracks_mode_changes_in_actual_pngs():
     content.refresh = AsyncMock(side_effect=refresh)
     gateway._device = SimpleNamespace(v1_properties=SimpleNamespace(status=status, map_content=content))
     frames = []
-    for mode in ("vacuum", "mop", "vac_and_mop", "vacuum", None):
+    for mode in ("vacuum", "mop", "vac_and_mop", "smart_mode", "vacuum", None):
         status.current_cleaning_mode_name = mode
         frames.append(await gateway.get_map_png())
-    assert frames == [line_png, mop_png, mop_png, line_png, line_png]
+    assert frames == [line_png, mop_png, mop_png, mop_png, line_png, line_png]

@@ -296,7 +296,7 @@ class RoborockCloudAdapter:
                     mode = _opt(_opt(self._v1, "status"), "current_cleaning_mode_name")
                     if Drawable.MOP_PATH in drawables:
                         drawables.remove(Drawable.MOP_PATH)
-                    if mode in ("mop", "vac_and_mop"):
+                    if mode in ("mop", "vac_and_mop", "smart_mode"):
                         drawables.insert(0, Drawable.MOP_PATH)
                 await mc.refresh()
                 png = mc.image_content

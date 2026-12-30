@@ -45,6 +45,7 @@ class CleaningMode(Enum):
     VACUUM = "vacuum"
     MOP = "mop"
     VAC_AND_MOP = "vac_and_mop"
+    SMART_PLAN = "smart_mode"  # the official app's SmartPlan; the value is what the robot reports
 
     @property
     def vacuums(self) -> bool:
@@ -53,6 +54,12 @@ class CleaningMode(Enum):
     @property
     def mops(self) -> bool:
         return self is not CleaningMode.VACUUM
+
+    @property
+    def robot_picks_settings(self) -> bool:
+        """The robot chooses fan power, water flow and mop route; sending any of them
+        would take it out of this mode."""
+        return self is CleaningMode.SMART_PLAN
 
 
 @dataclass(frozen=True)
@@ -254,6 +261,8 @@ class Step:
             raise ValueError("a Step's repeat must be between 1 and 3")
         if self.repeat != 1 and self.segment_ids is None:
             raise ValueError("a whole-house Step runs one pass; repeat needs chosen rooms")
+        if self.mode.robot_picks_settings and self.settings != CleanSettings():
+            raise ValueError("a SmartPlan Step cannot set fan power, water or mop route")
         if self.settings.fan_power is not None and not self.mode.vacuums:
             raise ValueError("a mop-only Step runs without suction; it cannot set fan power")
         if not self.mode.mops and (
