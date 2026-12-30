@@ -73,6 +73,23 @@ class SequenceEditor(unittest.IsolatedAsyncioTestCase):
             saved, [{"name": "Deep clean", "steps": [step("vacuum", "rise", None, 1)]}]
         )
 
+    async def test_smart_plan_step_drops_and_hides_its_own_settings(self):
+        async def smart_plan():
+            card = self.page.locator('.seq-step[data-i="0"]')
+            await card.locator('[data-field="mode"] [data-v="smart_mode"]').click()
+            for field in ("fan_power", "water_mode", "mop_route"):
+                self.assertEqual(await card.locator(f'[data-field="{field}"]').count(), 0)
+            self.assertEqual(
+                await card.locator(".sched-sub").inner_text(),
+                "SmartPlan · Whole house · carpet Avoid",
+            )
+
+        before = {**step("vac_and_mop", "avoid", None, 1), "fan_power": "max", "mop_route": "deep"}
+        self.assertEqual(
+            await self.edit_and_save([before], smart_plan),
+            [{"name": "Deep clean", "steps": [step("smart_mode", "avoid", None, 1)]}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

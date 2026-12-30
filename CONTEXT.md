@@ -41,6 +41,13 @@ between them. It is the built-in two-Step Sequence, defined in code rather than 
 because it follows whichever Rooms are selected at the time.
 _Avoid_: Deep clean, full clean
 
+**SmartPlan**:
+The official app's name for the cleaning mode where the robot picks fan power, water flow
+and mop route itself, from the room types set in that app. The robot reports it as
+`smart_mode`. The Setup choice is not sent, as any of the three would end it; carpet mode
+still is.
+_Avoid_: Smart mode (in the UI), auto mode
+
 **Step**:
 One Clean inside a Sequence: whole-house or a chosen set of segments, a cleaning mode,
 a carpet mode (Rise or Avoid), and its own fan power, water flow and mop route, each of

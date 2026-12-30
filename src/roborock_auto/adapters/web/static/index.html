@@ -441,10 +441,11 @@
   }
   .seg button:hover { color: var(--ink); }
   .seg button.active { background: var(--card-solid); color: var(--ink); box-shadow: var(--shadow-sm); }
-  /* Room mode picker: four equal-width buttons so every label (incl. "Vac + Mop",
-     "Two-stage") fits with even spacing instead of being squeezed to the right. */
+  /* Room mode picker: equal-width buttons so every label (incl. "Vac + Mop", "Two-stage")
+     fits with even spacing; on a narrow phone they wrap to a second row. */
+  #seg-room-mode { flex-wrap: wrap; }
   #seg-room-mode button {
-    flex: 1 1 0; min-width: 0; white-space: nowrap; text-align: center;
+    flex: 1 1 62px; min-width: max-content; white-space: nowrap; text-align: center;
     font-size: 0.74rem; padding: 9px 2px;
   }
   .seg-help {
@@ -923,8 +924,10 @@
             <button data-v="vacuum" title="Vacuum only">Vacuum</button>
             <button data-v="mop" title="Mop only">Mop</button>
             <button data-v="vac_and_mop" title="Vacuum and mop together">Vac + Mop</button>
+            <button data-v="smart_mode" title="The robot picks suction, water and route, as SmartPlan in the Roborock app">SmartPlan</button>
             <button data-v="two-stage" class="active" title="Vacuum, then mop avoiding carpet">Two-stage</button>
           </div>
+          <p class="seg-help" id="smart-plan-help" hidden>The robot picks suction, water flow and mop route itself, using the room types set in the Roborock app. Setup choices are not used.</p>
           <div class="seg-label">Carpet behavior for this clean</div>
           <div class="seg" id="seg-clean-carpet"></div>
           <p class="seg-help" id="carpet-current">Last verified: not yet read</p>
@@ -994,6 +997,7 @@
             <button data-v="vacuum" class="active" title="Vacuum only">Vacuum</button>
             <button data-v="mop" title="Mop only">Mop</button>
             <button data-v="vac_and_mop" title="Vacuum and mop together">Vac + Mop</button>
+            <button data-v="smart_mode" title="The robot picks suction, water and route, as SmartPlan in the Roborock app">SmartPlan</button>
           </div>
           <button class="btn primary" id="overdue-btn" style="margin-top: 14px" disabled onclick="cleanAllOverdue()">Clean all overdue</button>
         </div>
@@ -1052,6 +1056,7 @@
                 <button data-v="vacuum" class="active" title="Vacuum only">Vacuum</button>
                 <button data-v="mop" title="Mop only">Mop</button>
                 <button data-v="vac_and_mop" title="Vacuum and mop together">Vac + Mop</button>
+                <button data-v="smart_mode" title="The robot picks suction, water and route, as SmartPlan in the Roborock app">SmartPlan</button>
               </div>
             </div>
             <div id="rule-sequence-fields" hidden>
@@ -1557,6 +1562,7 @@ function activityForStatus(s) {
   if (s.cleaning) {
     if (s.cleaning_mode === 'mop') return {kind: 'mopping', label: 'Mopping'};
     if (s.cleaning_mode === 'vac_and_mop') return {kind: 'vacuuming', label: 'Vacuuming & mopping'};
+    if (s.cleaning_mode === 'smart_mode') return {kind: 'vacuuming', label: 'SmartPlan cleaning'};
     return {kind: 'vacuuming', label: s.cleaning_mode === 'vacuum' ? 'Vacuuming' : 'Cleaning'};
   }
   if (state === 'attaching_the_mop') return {kind: 'washing', label: 'Attaching mop'};
@@ -1660,17 +1666,24 @@ function layoutMapLabels() {
   }
 }
 
-const CLEAN_MODE_LABELS = {vacuum: 'Vacuum', mop: 'Mop', vac_and_mop: 'Vacuum + mop', 'two-stage': 'Vacuum, then mop'};
+const CLEAN_MODE_LABELS = {vacuum: 'Vacuum', mop: 'Mop', vac_and_mop: 'Vacuum + mop', smart_mode: 'SmartPlan', 'two-stage': 'Vacuum, then mop'};
 const CARPET_LABELS = {rise: 'Rise — include carpets, lift mop', avoid: 'Avoid — stay off carpet', ignore: 'Ignore — clean carpet normally', cross: 'Cross — cross carpet without cleaning'};
-let currentCarpetMode = null, plannedCarpetMode = null, supportedCarpetModes = [], carpetVerifiedAt = null;
+let currentCarpetMode = null, plannedCarpetMode = null, carpetPicked = false, supportedCarpetModes = [], carpetVerifiedAt = null;
 let pendingClean = null, pendingAssistantPlan = null, cleanSubmitting = false, assistantPlan = null;
 let assistantRequest = 0;
 let lastMapAt = null, lastStatusAt = null;
 
+// SmartPlan starts from the robot's own carpet setting, so it matches the same clean started
+// in the official app. The other modes start on Avoid.
+function draftCarpet(mode) {
+  if (mode === 'two-stage') return 'avoid';
+  const keep = mode === 'smart_mode' && !carpetPicked && supportedCarpetModes.includes(currentCarpetMode);
+  return keep ? currentCarpetMode : plannedCarpetMode;
+}
 function cleaningDraft() {
   const ids = selectedRoomIds(), mode = roomMode();
   return {segment_ids: ids.length ? ids : null, map_id: ids.length ? roomsMapId : null, mode,
-    carpet: mode === 'two-stage' ? 'avoid' : plannedCarpetMode,
+    carpet: draftCarpet(mode),
     repeat: mode === 'two-stage' || !ids.length ? 1 : roomPasses()};
 }
 function cleanPlanRows(plan) {
@@ -1684,6 +1697,7 @@ function cleanPlanRows(plan) {
 function renderCleaningDraft() {
   const plan = cleaningDraft(), twoStage = plan.mode === 'two-stage';
   $("two-stage-card").hidden = !twoStage && !lastRun?.running;
+  $('smart-plan-help').hidden = plan.mode !== 'smart_mode';
   $('carpet-current').textContent = `Last verified: ${CARPET_LABELS[currentCarpetMode] || 'not yet read'}`;
   $('seg-clean-carpet').innerHTML = Object.entries(CARPET_LABELS).map(([value, label]) => {
     const supported = supportedCarpetModes.includes(value);
@@ -1887,6 +1901,7 @@ function reviewAssistantPlan() {
   markSeg('seg-passes', String(plan.repeat));
   document.querySelectorAll('#seg-room-mode button, #seg-passes button').forEach(button => button.setAttribute('aria-pressed', String(button.classList.contains('active'))));
   plannedCarpetMode = plan.carpet;
+  carpetPicked = true;
   syncCleanBtn();
   runPrimary(plan);
 }
@@ -2462,7 +2477,7 @@ function markSeg(segId, v) {
 }
 
 const DAY_SHORT = { monday: "Mon", tuesday: "Tue", wednesday: "Wed", thursday: "Thu", friday: "Fri", saturday: "Sat", sunday: "Sun" };
-const MODE_LABEL = { vacuum: "Vacuum", mop: "Mop", vac_and_mop: "Vac + Mop" };
+const MODE_LABEL = { vacuum: "Vacuum", mop: "Mop", vac_and_mop: "Vac + Mop", smart_mode: "SmartPlan" };
 
 // The household's configured timezone, from /scheduler/status. Scheduled instants are
 // rendered in THIS zone, not the browser's — a schedule that says one time in the app
@@ -2761,7 +2776,7 @@ let sequencesCache = [];
 let seqDraft = null;
 let seqFetchedFor = null;  // the editor's working copy: { id, name, steps: [{ mode, carpet, scope, ids, fan_power, water_mode, mop_route, repeat }] }
 
-const STEP_MODE_WORDS = { vacuum: "Vacuum", mop: "Mop", vac_and_mop: "Vacuum + mop" };
+const STEP_MODE_WORDS = { vacuum: "Vacuum", mop: "Mop", vac_and_mop: "Vacuum + mop", smart_mode: "SmartPlan" };
 const CARPET_WORDS = { rise: "Rise", avoid: "Avoid" };
 const FAN_WORDS = { quiet: "Quiet", balanced: "Balanced", turbo: "Turbo", max: "Max" };
 const WATER_WORDS = { mild: "Mild", standard: "Standard", intense: "Intense" };
@@ -2913,18 +2928,18 @@ function renderDraftSteps() {
       ${segButtons("scope", step.scope, [["whole", "Whole house", "Clean the whole house"], ["rooms", "Chosen rooms", "Clean chosen rooms only"]])}
       ${step.scope === "rooms" ? `<div class="chips">${chips}</div>` : ""}
       <div class="seg-label">Mode</div>
-      ${segButtons("mode", step.mode, [["vacuum", "Vacuum", "Vacuum only"], ["mop", "Mop", "Mop only"], ["vac_and_mop", "Vacuum + mop", "Vacuum and mop together"]])}
+      ${segButtons("mode", step.mode, [["vacuum", "Vacuum", "Vacuum only"], ["mop", "Mop", "Mop only"], ["vac_and_mop", "Vacuum + mop", "Vacuum and mop together"], ["smart_mode", "SmartPlan", "The robot picks suction, water and route"]])}
       <div class="seg-label">Carpet</div>
       ${segButtons("carpet", step.carpet, [
         ["rise", "Rise — vacuum carpet, lift mop", "Drive onto carpet and vacuum it; the mop lifts over it"],
         ["avoid", "Avoid — skip carpet", "Stay off carpet entirely"],
       ])}
-      ${step.mode !== "mop" ? `<div class="seg-label">Fan power</div>
+      ${step.mode !== "mop" && step.mode !== "smart_mode" ? `<div class="seg-label">Fan power</div>
       ${segButtons("fan_power", step.fan_power || SAME_AS_SETUP, [
         [SAME_AS_SETUP, "Same as Setup", "Use the fan power set in the Setup tab"],
         ...Object.entries(FAN_WORDS).map(([v, label]) => [v, label, `${label} fan power for this Step`]),
       ])}` : ""}
-      ${step.mode !== "vacuum" ? `<div class="seg-label">Water flow</div>
+      ${step.mode !== "vacuum" && step.mode !== "smart_mode" ? `<div class="seg-label">Water flow</div>
       ${segButtons("water_mode", step.water_mode || SAME_AS_SETUP, [
         [SAME_AS_SETUP, "Same as Setup", "Use the water flow set in the Setup tab"],
         ...Object.entries(WATER_WORDS).map(([v, label]) => [v, label, `${label} water flow for this Step`]),
@@ -2964,6 +2979,7 @@ function onStepClick(e) {
     if (seg.dataset.field === "mode") {
       if (v === "vacuum") step.water_mode = step.mop_route = null;
       if (v === "mop") step.fan_power = null;
+      if (v === "smart_mode") step.fan_power = step.water_mode = step.mop_route = null;
     }
   }
   renderDraftSteps();
@@ -3230,6 +3246,7 @@ async function boot() {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
     plannedCarpetMode = button.dataset.v;
+    carpetPicked = true;
     renderCleaningDraft();
   });
   setInterval(renderFreshness, 1000);

@@ -65,6 +65,7 @@ _MODE_SWITCH_RESETS: dict[CleaningMode, tuple[FanPower | None, WaterMode | None,
     CleaningMode.VACUUM: (FanPower.BALANCED, None, MopMode.STANDARD),
     CleaningMode.VAC_AND_MOP: (FanPower.BALANCED, WaterMode.STANDARD, MopMode.STANDARD),
     CleaningMode.MOP: (None, WaterMode.STANDARD, MopMode.STANDARD),
+    CleaningMode.SMART_PLAN: (None, None, MopMode.STANDARD),  # reported as smart_mode
 }
 
 DEPART_DELAY = 3.0     # seconds the robot lingers docked after start before it leaves
@@ -132,6 +133,9 @@ class FakeRobot:
             cleaning_mode=self._cleaning.value, drying_mop=False,
             map_id=self._map_id,
         )
+        if self._cleaning is CleaningMode.SMART_PLAN:
+            # As the real robot reports it: its own choice, not one of the levels.
+            settings |= dict(fan_power="smart_mode", water_mode=None, mop_route="smart_mode")
         if self._paused_elapsed is not None:
             return DeviceStatus("paused", self._battery, in_cleaning=True, docked=False,
                                 **settings)
@@ -295,15 +299,23 @@ class FakeRobot:
 
     async def set_fan_power(self, power: FanPower) -> None:
         self.commands.append(("set_fan_power", power))
+        self._leave_smart_plan()
         self._fan = power
 
     async def set_mop_mode(self, mode: MopMode) -> None:
         self.commands.append(("set_mop_mode", mode))
+        self._leave_smart_plan()
         self._mop = mode
 
     async def set_water_mode(self, mode: WaterMode) -> None:
         self.commands.append(("set_water_mode", mode))
+        self._leave_smart_plan()
         self._water = mode
+
+    def _leave_smart_plan(self) -> None:
+        """Choosing any setting by hand ends SmartPlan, so a start that sends one is caught."""
+        if self._cleaning is CleaningMode.SMART_PLAN:
+            self._cleaning = CleaningMode.VAC_AND_MOP
 
     async def set_cleaning_mode(self, mode: CleaningMode) -> None:
         self.commands.append(("set_cleaning_mode", mode))

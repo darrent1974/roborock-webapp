@@ -118,7 +118,10 @@ def settings_after_mode_switch(
     (Balanced, Standard water or none, Standard route), so the settings the clean should
     run with must be sent again after it: each chosen value, else Setup's. Fan power only
     when the mode vacuums, since sending it to a mop-only clean would turn suction back on;
-    water and route only when the mode mops, leaving a vacuum-only clean dry."""
+    water and route only when the mode mops, leaving a vacuum-only clean dry; nothing for
+    SmartPlan, where the robot picks all three."""
+    if mode.robot_picks_settings:
+        return CleanSettings()
     return CleanSettings(
         fan_power=(chosen.fan_power or setup.fan_power) if mode.vacuums else None,
         water_mode=(chosen.water_mode or setup.water_mode) if mode.mops else None,

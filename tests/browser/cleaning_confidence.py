@@ -270,6 +270,37 @@ class CleaningConfidence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page.locator('#clean-review-details').inner_text(),
                          'Rooms\nWhole floor\nMode\nVacuum, then mop\nCarpet\nRise during vacuuming; Avoid during mopping\nPasses\n1 vacuum pass, then 1 mop pass')
 
+    async def test_whole_floor_smart_plan_is_reviewed_and_requested(self):
+        await self.page.set_viewport_size({"width":390,"height":844})
+        await self.load_controls()
+        sent = []
+
+        async def command(route):
+            sent.append(route.request.post_data_json)
+            await route.fulfill(content_type="application/json", body='{"ok":true}')
+        await self.page.route('**/start', command)
+        self.assertFalse(await self.page.locator('#smart-plan-help').is_visible())
+        await self.page.locator('#seg-room-mode [data-v="smart_mode"]').click()
+        self.assertTrue(await self.page.locator('#smart-plan-help').is_visible())
+        self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('#seg-room-mode button')].filter(b=>b.scrollWidth>b.clientWidth).length"), 0)
+        await self.page.locator('#two-stage-btn').click()
+        self.assertEqual(await self.page.locator('#clean-review-details').inner_text(),
+                         'Rooms\nWhole floor\nMode\nSmartPlan\nCarpet\nRise — include carpets, lift mop\nPasses\n1 whole-floor pass')
+        await self.page.locator('#confirm-clean').click()
+        await self.page.wait_for_function("document.getElementById('clean-request-feedback').textContent.length > 0")
+        self.assertEqual(sent, [{"mode": "smart_mode", "carpet_mode": "rise"}])
+
+    async def test_only_smart_plan_starts_from_the_robots_carpet_setting(self):
+        await self.load_controls()
+        carpet = lambda: self.page.locator('#seg-clean-carpet .active').get_attribute('data-v')
+        await self.page.locator('#seg-room-mode [data-v="smart_mode"]').click()
+        self.assertEqual(await carpet(), 'rise')
+        await self.page.locator('#seg-room-mode [data-v="mop"]').click()
+        self.assertEqual(await carpet(), 'avoid')
+        await self.page.locator('#seg-clean-carpet [data-v="avoid"]').click()
+        await self.page.locator('#seg-room-mode [data-v="smart_mode"]').click()
+        self.assertEqual(await carpet(), 'avoid')
+
     async def test_room_colors_follow_segment_metadata_not_list_order(self):
         await self.load_controls()
         await self.page.evaluate("renderMapRegions({rooms:[{segment_id:17,color:'#ffaf97',bbox:[0,0,.5,.5]},{segment_id:16,color:'#16d5cb',bbox:[.5,.5,1,1]}]}, {16:'Study',17:'Hall'})")

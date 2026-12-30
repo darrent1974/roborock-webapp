@@ -147,6 +147,11 @@ integration. Review the exact job before starting; settings are read back from t
 first. The latest cleaning record reports completion, duration and area separately from
 the app's own record of requested rooms.
 
+**SmartPlan.** Beside Vacuum, Mop and Vac + Mop, pick SmartPlan to let the robot choose
+suction, water flow and mop route itself, as in the official app. Room types are still set
+there. Works for the whole floor, chosen rooms, Sequence steps and schedules. Carpet starts on
+the robot's current setting instead of Avoid.
+
 **Sequences.** A Sequence is a named, ordered list of Steps, each a clean with its own
 rooms, mode and carpet setting, each starting only once the robot is home from the last.
 For example: vacuum the two bathrooms with carpet Rise so the bath mats get vacuumed, then
